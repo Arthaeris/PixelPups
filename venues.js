@@ -276,6 +276,7 @@ window.PPVenues = function (G) {
       <div id="wmHead" class="glass"><div class="wmTitle"><b>World map</b><small id="wmSub"></small></div><button class="x" id="wmClose" aria-label="Close map">${IC('x')}</button></div>
       <div id="wmView"><div id="wmInner"><canvas id="wmCanvas" width="${MW}" height="${MH}"></canvas><div id="wmPins"></div></div></div>
       <div id="wmInfo" class="glass hidden"></div>
+      <div id="wmStories" class="glass hidden"></div>
       <div id="wmPack" class="hidden"><div class="wmPackCard glass"></div></div>`);
     root.id = 'wmap';
     document.body.appendChild(root);
@@ -320,8 +321,8 @@ window.PPVenues = function (G) {
     const view = $('wmView'), W = MW * SC, H = MH * SC;
     const vw = view.clientWidth || 360, vh = view.clientHeight || 600;
     const m = 30;
-    mapPan.x = W <= vw ? (vw - W) / 2 : clamp(mapPan.x, vw - W - m, m);
-    mapPan.y = H <= vh ? (vh - H) / 2 : clamp(mapPan.y, vh - H - m, m);
+    mapPan.x = W <= vw ? clamp(mapPan.x, 0, vw - W) : clamp(mapPan.x, vw - W - m, m);
+    mapPan.y = H <= vh ? clamp(mapPan.y, 0, vh - H) : clamp(mapPan.y, vh - H - m, m);
     $('wmInner').style.transform = `translate(${Math.round(mapPan.x)}px, ${Math.round(mapPan.y)}px)`;
   }
   function centerOn(p, smooth) {
@@ -369,6 +370,7 @@ window.PPVenues = function (G) {
     mapSel = id;
     document.querySelectorAll('#wmPins .wmPin').forEach((b) => b.classList.toggle('sel', b.dataset.id === id));
     const info = $('wmInfo');
+    $('wmStories').classList.toggle('hidden', !!id || !$('wmStories').innerHTML);
     if (!id) { info.classList.add('hidden'); return; }
     const st = pinState(id), ven = !!VENUES[id];
     let body = '';
@@ -402,6 +404,33 @@ window.PPVenues = function (G) {
     if (!VENUES[id] && !G.canVisitNow(id)) { G.toast(`${D.LOCATIONS[id].name} is closed right now`); return; }
     openPack(id);
   }
+  // neighbours with a story chapter waiting: a speech pin where they want to meet, and a short list below the map
+  function renderStories() {
+    const box = $('wmStories');
+    const list = G.storyList ? G.storyList() : [];
+    const next = G.nextPlaceText ? G.nextPlaceText() : '';
+    document.querySelectorAll('#wmPins .wmStory').forEach((n) => n.remove());
+    const at = {};
+    for (const s of list) if (s.loc && pinState(s.loc) === 'open') (at[s.loc] = at[s.loc] || []).push(s);
+    for (const [id, arr] of Object.entries(at)) {
+      const p = placeAt(id);
+      const b = html('span', 'wmStory', `${IC('chat')}<b>${arr.length}</b>`);
+      b.style.left = p[0] * SC + 'px';
+      b.style.top = p[1] * SC + 'px';
+      $('wmPins').appendChild(b);
+    }
+    if (!list.length && !next) { box.innerHTML = ''; box.classList.add('hidden'); return 0; }
+    // neighbours who just want to say hello share one line; real chapters get a line each
+    const hello = list.filter((x) => x.ch === 1 && !x.loc), real = list.filter((x) => !hello.includes(x));
+    const names = (a) => (a.length <= 3 ? a.map((x) => x.owner).join(', ').replace(/, ([^,]*)$/, ' and $1') : `${a.slice(0, 2).map((x) => x.owner).join(', ')} and ${a.length - 2} more`);
+    let rows = real.slice(0, 2).map((x) => `<div class="wsRow"><span class="wsIc">${IC('chat')}</span><span class="wsTxt"><b>${esc(x.owner)} &amp; ${esc(x.dog)}</b><small>Chapter ${x.ch} · ${esc(G.plain(x.line))}${x.loc ? '' : ' · on any walk'}</small></span></div>`).join('');
+    if (real.length > 2) rows += `<small class="wsMore">and ${real.length - 2} more in Menu → Neighbors</small>`;
+    if (hello.length) rows += `<div class="wsRow"><span class="wsIc">${IC('chat')}</span><span class="wsTxt"><b>${esc(names(hello))}</b><small>${hello.length > 1 ? 'want' : 'wants'} to say hello on a walk</small></span></div>`;
+    box.innerHTML = (list.length ? `<span class="wsHead">Stories waiting</span>${rows}` : '') +
+      (next ? `<div class="wsRow next"><span class="wsIc">${IC('lock')}</span><span class="wsTxt"><b>Next place</b><small>${esc(G.plain(next))}</small></span></div>` : '');
+    box.classList.remove('hidden');
+    return list.length;
+  }
   let reveal = null;
   function openMap() {
     buildMapDom();
@@ -424,10 +453,27 @@ window.PPVenues = function (G) {
     $('wmPack').classList.add('hidden');
     $('wmap').classList.remove('hidden');
     renderPins();
+    const stories = renderStories();
     const found = Object.keys(SPOTS).filter(G.locUnlocked).length + Object.keys(VENUES).filter(venueOpen).length;
-    $('wmSub').textContent = `${found} of ${Object.keys(SPOTS).length + Object.keys(VENUES).length} places found`;
+    $('wmSub').textContent = `${found} of ${Object.keys(SPOTS).length + Object.keys(VENUES).length} places found${stories ? ` · ${stories} ${stories > 1 ? 'stories' : 'story'} waiting` : ''}`;
+    // open on everything you've found: zoom out until every place on the map fits between the title and the card below
+    const pts = ['home', ...Object.keys(SPOTS), ...Object.keys(VENUES)].filter((id) => pinState(id) !== 'hidden').map((id) => (id === 'home' ? HOME : placeAt(id)));
+    const view = $('wmView'), vw = view.clientWidth || 360, vh2 = view.clientHeight || 600;
+    const top = ($('wmHead').getBoundingClientRect().bottom || 80) + 24;
+    const card = $('wmStories').classList.contains('hidden') ? 0 : ($('wmStories').getBoundingClientRect().height || 0) + 16;
+    const bottom = vh2 - card - 40;
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const bw = Math.max(40, Math.max(...xs) - Math.min(...xs)), bh = Math.max(40, Math.max(...ys) - Math.min(...ys));
+    const fit = Math.floor(Math.min((vw - 70) / bw, (bottom - top - 40) / bh) * 2) / 2;
+    SC = clamp(Math.min(SC, fit), 1.5, SC);
+    inner.style.width = cnv.style.width = MW * SC + 'px';
+    inner.style.height = cnv.style.height = MH * SC + 'px';
+    renderPins();
+    renderStories();
+    const cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+    const fitView = () => { mapPan.x = vw / 2 - cx * SC; mapPan.y = (top + bottom) / 2 - cy * SC; $('wmInner').style.transition = ''; applyPan(); };
     const focus = G.venueId ? placeAt(G.venueId) : G.place === 'park' ? placeAt(G.loc) : HOME;
-    requestAnimationFrame(() => centerOn(fresh.length ? (fresh[0].startsWith('v:') ? VENUES[fresh[0].slice(2)].at : SPOTS[fresh[0]] || focus) : focus));
+    requestAnimationFrame(() => (fresh.length ? centerOn(fresh[0].startsWith('v:') ? VENUES[fresh[0].slice(2)].at : SPOTS[fresh[0]] || focus) : fitView()));
     if (fresh.length) {
       const grow = {};
       fresh.forEach((k) => { grow[k] = 0; });
@@ -562,7 +608,8 @@ window.PPVenues = function (G) {
     $('vnName').textContent = VENUES[id].name;
     renderVenue();
     G.toast(`Welcome to the ${VENUES[id].short.toLowerCase()}! Walk up to a sign to start`);
-    G.tip('venue:' + id, { title: VENUES[id].name, text: `${VENUES[id].blurb} Walk up to the signs and tap the button that appears. ${VENUES[id].dogs}`, icon: 'map' });
+    if (G.arrive) G.arrive('venue:' + id, VENUES[id].name, `${VENUES[id].blurb} Walk up to the signs and tap the button that appears.`);
+    else G.tip('venue:' + id, { title: VENUES[id].name, text: `${VENUES[id].blurb} Walk up to the signs and tap the button that appears. ${VENUES[id].dogs}`, icon: 'map' });
     if (VENUES[id].dogsWait && dogs.length) setTimeout(() => G.toast(`${G.nameList(dogs.map((d) => d.name))} settle${dogs.length > 1 ? '' : 's'} down at the entrance with your towel 🐾`), 700);
     else if (dogs.length) setTimeout(() => G.toast(pick([`${dogs[0].name} sniffs around excitedly 🐾`, `${dogs[0].name} loves it here 🐾`, `${dogs[0].name} wags at everyone 🐾`])), 700);
   }

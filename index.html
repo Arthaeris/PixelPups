@@ -36,13 +36,14 @@
         <button class="chip glass hidden" id="turnBtn" data-act="turn" aria-label="Turn the view"><i data-i="turn"></i></button>
         <div class="chip glass hidden" id="buildPill"><i data-i="crane"></i><span id="buildTime">10:00</span></div>
         <div id="minimap" class="glass hidden" aria-label="Map of this place"><canvas id="mmCanvas"></canvas><div id="mmLegend"></div></div>
+        <div id="walkGoals" class="glass hidden" aria-label="What your dog wants to do on this walk"></div>
       </div>
     </div>
 
     <div id="hint" class="glass">Drag anywhere to walk · Tap your dog to pet</div>
 
     <nav id="actions" class="dock glass">
-      <button data-act="ctx" id="ctxHome" class="ctx hidden"></button>
+      <button data-act="ctx" id="ctxHome" class="ctx ctxFloat hidden"></button>
       <button data-act="bowls" aria-label="Fill food and water bowls"><i data-i="bowl" class="dIc"></i><small>Bowls</small></button>
       <button data-act="ball"><span class="dIc toyIcon"></span><small>Throw</small></button>
       <button data-act="walk"><i data-i="map" class="dIc"></i><small>Go out</small></button>
@@ -50,10 +51,9 @@
     </nav>
 
     <nav id="parkActions" class="dock glass hidden">
-      <button data-act="ctx" id="ctxBtn" class="ctx hidden"></button>
+      <button data-act="ctx" id="ctxBtn" class="ctx ctxFloat hidden"></button>
       <button data-act="ball"><span class="dIc toyIcon"></span><small>Throw</small></button>
       <button data-act="tricks"><i data-i="cap" class="dIc"></i><small>Tricks</small></button>
-      <button data-act="leash" id="leashBtn"></button>
       <button data-act="walk" class="mapBtn"><i data-i="map" class="dIc"></i><small>Map</small></button>
       <button data-act="home"><i data-i="home" class="dIc"></i><small>Home</small></button>
       <button data-act="menu" class="menuBtn" aria-label="Menu"><i data-i="menu" class="dIc"></i><small>Menu</small><i class="dot hidden"></i></button>
@@ -63,13 +63,18 @@
       <div class="tabs">
         <button class="decoTab sel" data-act="tab" data-tab="furn">Furniture</button>
         <button class="decoTab" data-act="tab" data-tab="style">Walls &amp; floors</button>
+        <button class="decoTab" data-act="tab" data-tab="yard">Yard</button>
       </div>
       <div class="barHelp" id="decoHelp">Tap a floor tile to place · Tap an item to pick it up</div>
       <div id="invList"></div>
       <div class="decoBtns">
         <button data-act="decoFloor" id="decoFloorBtn" class="hidden"><i data-i="stairs"></i><small id="decoFloorLbl">Upstairs</small></button>
         <button data-act="rotate" id="rotBtn"><i data-i="rotate"></i><small id="rotLabel">Rotate</small></button>
-        <button data-act="shop"><i data-i="shop"></i><small>Shop</small></button>
+        <button data-act="yardCourse" id="yardCourseBtn" class="hidden"><i data-i="flag"></i><small>Course</small></button>
+        <button data-act="yardGrow" id="yardGrowBtn" class="hidden"><i data-i="expand"></i><small>Expand</small></button>
+        <button data-act="yardClear" id="yardClearBtn" class="hidden"><i data-i="undo"></i><small>Clear</small></button>
+        <button data-act="yardRun" id="yardRunBtn" class="hidden"><i data-i="paw"></i><small>Run it</small></button>
+        <button data-act="shop" id="decoShopBtn"><i data-i="shop"></i><small>Shop</small></button>
         <button data-act="done" class="ok"><i data-i="check"></i><small>Done</small></button>
       </div>
     </div>
@@ -127,6 +132,9 @@
   </div>
   <div id="toast"></div>
   <div id="tips" aria-live="polite"></div>
+  <div id="speech" aria-live="polite"></div>
+  <div id="recap" class="modal center hidden"><div class="sheet recapCard"><div id="recapBody"></div><button class="primary rcOk" data-act="closeRecap">Lovely!</button></div></div>
+  <div id="arrival" class="glass hidden" aria-live="polite"><small>First visit</small><b id="arrTitle"></b><span id="arrLine"></span></div>
   <div id="spotlight" class="hidden"></div>
   <div id="fader"></div>
   <div id="toyPicker" class="glass hidden"></div>
@@ -193,7 +201,7 @@
           <button class="stat" id="clockChip" data-act="clock"><span id="clockIc"></span><b id="clockTime">12:00</b><small id="clockWx">Sunny</small></button>
           <button class="stat" id="comfortChip" data-act="comfort"><span class="paws" id="comfortPawsMini"></span><small id="comfortWord">Cozy</small></button>
         </div>
-        <button class="rankRow" id="rankRow" data-act="ranks" aria-label="Trainer rank"></button>
+        <div class="nextUp" id="rankRow" aria-label="Next up"></div>
         <button class="eventRow hidden" id="eventRow" data-act="event"><span id="eventIc"></span><span class="evTxt"><b id="eventTitle"></b><small id="eventText"></small></span></button>
         <div class="hubGroup g-home"><span class="hubLabel">Home</span>
           <div class="hubGrid">
@@ -362,6 +370,7 @@
       <div class="sheetBody">
         <div class="section"><i data-i="heart"></i>Bond</div>
         <div id="dsBond"></div>
+        <button class="tpOpen" data-act="trickPath"><i data-i="cap"></i><span><b>Trick path</b><small>Every trick, what it opens, and what to practise next</small></span><i data-i="right"></i></button>
         <div class="section"><i data-i="sparkle"></i>Specialty</div>
         <div id="dsSpec"></div>
         <div class="section"><i data-i="star"></i>Badges</div>
@@ -580,7 +589,7 @@
   <div id="trickBook" class="modal hidden">
     <div class="sheet">
       <div class="sheetHead">
-        <h2>Trick book</h2>
+        <h2>Trick path</h2>
         <button class="x" data-act="closeBook" aria-label="Close"><i data-i="x"></i></button>
         <p class="legend headRow"><span><i data-i="tap"></i>tap</span><span><i data-i="hold"></i>hold &amp; release</span><span><i data-i="press"></i>hold 3 s</span><span><i data-i="up"></i><i data-i="down"></i><i data-i="left"></i><i data-i="right"></i>swipe</span><span><i data-i="circle"></i>circle</span></p>
       </div>

@@ -85,7 +85,41 @@ window.VP_ART = (function () {
     ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
   }
+  // the way out of a place is a small round pin that stays the same size on screen, never a big sign
+  const PINS = { '🏠 Home': ['home', 'Home'], '🚪 Exit': ['door', 'Exit'] };
+  function pinSprite(kind, label) {
+    const c = document.createElement('canvas');
+    c.width = 160; c.height = 196;
+    const x = c.getContext('2d');
+    x.fillStyle = 'rgba(30,20,60,0.22)';
+    x.beginPath(); x.arc(80, 68, 56, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#ffffff';
+    x.beginPath(); x.arc(80, 64, 56, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#ff7a59';
+    x.beginPath(); x.arc(80, 64, 47, 0, Math.PI * 2); x.fill();
+    x.strokeStyle = '#ffffff'; x.lineWidth = 8; x.lineCap = 'round'; x.lineJoin = 'round';
+    x.beginPath();
+    if (kind === 'home') { x.moveTo(52, 66); x.lineTo(80, 42); x.lineTo(108, 66); x.moveTo(60, 60); x.lineTo(60, 88); x.lineTo(100, 88); x.lineTo(100, 60); x.moveTo(74, 88); x.lineTo(74, 74); x.lineTo(86, 74); x.lineTo(86, 88); }
+    else { x.moveTo(64, 88); x.lineTo(64, 42); x.lineTo(96, 42); x.lineTo(96, 88); x.moveTo(56, 88); x.lineTo(104, 88); x.moveTo(86, 66); x.lineTo(86, 68); }
+    x.stroke();
+    x.font = 'bold 30px -apple-system, "Segoe UI", sans-serif';
+    const w = Math.ceil(x.measureText(label).width) + 30;
+    x.fillStyle = 'rgba(255,255,255,0.95)';
+    roundRect(x, 80 - w / 2, 136, w, 44, 16);
+    x.fill();
+    x.fillStyle = '#3a2f45'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(label, 80, 159);
+    const tex = new THREE.CanvasTexture(c);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, sizeAttenuation: false }));
+    s.renderOrder = 40;
+    const h = 0.075;
+    s.scale.set(h * 160 / 196, h, 1);
+    s.userData.text = label;
+    s.userData.pin = kind;
+    return s;
+  }
   function textSprite(text, height = 0.6) {
+    if (PINS[text]) return pinSprite(...PINS[text]);
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
     s.userData.h = height;
     setSpriteText(s, text);
@@ -138,6 +172,236 @@ window.VP_ART = (function () {
     orb: new THREE.MeshLambertMaterial({ color: '#e1f5fe', emissive: '#80d8ff', emissiveIntensity: 0.5 }),
     bulbs: ['#ff5252', '#ffeb3b', '#69f0ae', '#40c4ff', '#e040fb'].map((c) => new THREE.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.9 })),
   };
+
+  // ===================================================================
+  // The look on three.js r186 (the older fallback library keeps the plain look):
+  // a real sky, water that looks like what it is, and the block style for places and furniture
+  // ===================================================================
+  const NEWLOOK = THREE.NeutralToneMapping !== undefined && !!THREE.ShaderMaterial;
+  // one set of sky values, shared by the sky dome and everything that reflects it (game.js fills them in every frame)
+  const SKY = {
+    ppT: { value: 0 }, ppZen: { value: new THREE.Color('#5a9be6') }, ppHor: { value: new THREE.Color('#cfe6f2') }, ppGlow: { value: new THREE.Color('#000000') },
+    ppSun: { value: new V3(-0.3, 0.9, 0.2).normalize() }, ppMoon: { value: new V3(0.3, 0.7, -0.5).normalize() },
+    ppNight: { value: 0 }, ppClear: { value: 1 }, ppStars: { value: 0 }, ppCloud: { value: 0.3 }, ppCloudCol: { value: new THREE.Color('#ffffff') },
+    ppRain: { value: 0 }, ppRefl: { value: 1 }, ppLite: { value: 0 },
+  };
+  const SKY_GLSL = `
+uniform float ppT, ppNight, ppClear, ppStars, ppCloud, ppRain, ppRefl, ppLite;
+uniform vec3 ppZen, ppHor, ppGlow, ppSun, ppMoon, ppCloudCol;
+float pph(vec2 p) { p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
+float ppn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(pph(i), pph(i + vec2(1.0, 0.0)), f.x), mix(pph(i + vec2(0.0, 1.0)), pph(i + vec2(1.0, 1.0)), f.x), f.y); }
+vec3 ppSky(vec3 dir, int q) {
+  float y = dir.y;
+  vec3 c = mix(ppHor, ppZen, smoothstep(0.0, 0.6, y));
+  c = mix(c, ppHor * 0.82, smoothstep(0.0, -0.35, y));
+  float toward = max(dot(normalize(vec3(dir.x, 0.0001, dir.z)), normalize(vec3(ppSun.x, 0.0001, ppSun.z))), 0.0);
+  float s = max(dot(dir, ppSun), 0.0);
+  c += ppGlow * (pow(s, 5.0) * 0.5 + pow(s, 40.0) * 0.6 + smoothstep(0.3, 0.0, abs(y)) * toward * toward * 0.45);
+  if (q >= 2) {
+    // stars: little square ones, twinkling, high up
+    vec2 sp = dir.xz / (max(y, 0.0) + 0.3) * 48.0;
+    vec2 sc = floor(sp);
+    float st = pph(sc);
+    vec2 so = abs(fract(sp) - 0.5 - (vec2(pph(sc + 3.1), pph(sc + 7.7)) - 0.5) * 0.5);
+    float sd = max(so.x, so.y);
+    float tw = 0.55 + 0.45 * sin(ppT * (0.8 + st * 2.5) + st * 40.0);
+    c += vec3(0.92, 0.95, 1.0) * step(0.972, st) * (1.0 - smoothstep(0.08, 0.12, sd)) * smoothstep(0.08, 0.4, y) * tw * ppStars * 1.8;
+  }
+  // the sun and the moon (only in the sky itself: on water they show as glitter instead)
+  if (q >= 2) {
+  float sd2 = dot(dir, ppSun);
+  c += vec3(1.0, 0.93, 0.78) * smoothstep(0.9986, 0.9991, sd2) * 3.0 * ppClear * smoothstep(-0.02, 0.03, ppSun.y);
+  c += vec3(1.0, 0.85, 0.6) * pow(max(sd2, 0.0), 300.0) * 0.8 * ppClear;
+  float md = dot(dir, ppMoon);
+  float disc = smoothstep(0.99905, 0.9993, md);
+  vec3 mside = normalize(cross(ppMoon, vec3(0.0, 1.0, 0.0)));
+  float mare = ppn(vec2(dot(dir, mside), dir.y - ppMoon.y) * 70.0 + 3.0) * 0.4;
+  c += vec3(0.95, 0.96, 1.0) * (disc * (1.5 - mare) + pow(max(md, 0.0), 220.0) * 0.25 + pow(max(md, 0.0), 10.0) * 0.06) * ppNight * ppClear;
+  }
+  if (q >= 1 && y > 0.0) {
+    // clouds made of blocks, drifting slowly
+    vec2 cp = dir.xz / (y + 0.1) * 2.4 + vec2(ppT * 0.010, ppT * 0.004);
+    vec2 cq = floor(cp * 5.0) / 5.0;
+    float n = ppn(cq) * 0.55 + ppn(cq * 2.03 + 5.2) * 0.3 + ppn(cq * 4.1 + 1.7) * 0.15;
+    float cov = smoothstep(1.0 - ppCloud, 1.06 - ppCloud, n) * smoothstep(0.0, 0.16, y);
+    float lit = 0.86 + 0.14 * ppn(cq * 3.0 + 9.0);
+    vec3 cc = ppCloudCol * lit + ppGlow * 0.6 * pow(s, 3.0);
+    c = mix(c, cc, cov * 0.94);
+  }
+  return c;
+}
+`;
+  // the sky: a dome that travels with the camera, always drawn behind everything (and never outlined)
+  function buildSkyDome() {
+    if (!NEWLOOK) return null;
+    const mtl = new THREE.ShaderMaterial({
+      uniforms: SKY,
+      vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w * 0.99999; }',
+      fragmentShader: SKY_GLSL + '\nvarying vec3 vDir; void main() { gl_FragColor = vec4(ppSky(normalize(vDir), 2), 1.0); }',
+      side: THREE.BackSide, depthWrite: false, fog: false,
+    });
+    const m = new THREE.Mesh(new THREE.SphereGeometry(100, 40, 20), mtl);
+    m.frustumCulled = false;
+    m.renderOrder = 1e6;   // drawn after everything solid, so only the bits of sky you can actually see get coloured
+    m.userData.noShadow = true;
+    return m;
+  }
+  // Water by kind: still ponds and fountains, flowing creeks and rivers, the sea (with foam along the shore at the
+  // box's +z edge), puddles and the indoor pool. Every kind keeps its own colour and lighting, and adds ripples,
+  // the sky mirrored in it, glints and sparkles, rings when it rains.
+  const WATER_KIND = {
+    still: { refl: 0.6, sc: 1.1, amp: 0.2, sp: 0.45, spark: 0.7, clouds: 1, lightK: 1.3 },
+    flow: { refl: 0.4, sc: 1.5, amp: 0.3, sp: 0.9, spark: 0.9, clouds: 0, lightK: 1.5 },
+    sea: { refl: 0.6, sc: 0.65, amp: 0.26, sp: 0.6, spark: 0.9, clouds: 1, lightK: 1.2 },
+    ocean: { refl: 0.6, sc: 0.65, amp: 0.26, sp: 0.6, spark: 0.9, clouds: 1, lightK: 1.2 },
+    puddle: { refl: 0.95, sc: 2.4, amp: 0.05, sp: 0.3, spark: 0.4, clouds: 1, lightK: 0.6 },
+    pool: { refl: 0.3, sc: 1.1, amp: 0.14, sp: 0.6, spark: 0.3, clouds: 0, lightK: 1.0 },
+  };
+  const gf = (v) => (Number.isInteger(v) ? v + '.0' : String(v));
+  const WATER_FRAG = (K) => `{
+  float pTop = step(0.5, vPN.y);
+  vec2 p = vPW.xz;
+  float t = ppT * ${gf(K.sp)};
+  vec2 fl = ppFlow * ppT;
+  float a = ppn(p * ${gf(K.sc)} - fl + vec2(t * 0.35, t * 0.21));
+  float b = ppn(p * ${gf(K.sc * 1.9)} - fl * 1.3 - vec2(t * 0.27, -t * 0.33) + 4.0);
+  float c3 = ppn(p * ${gf(K.sc * 3.7)} - fl * 1.6 + vec2(-t * 0.5, t * 0.45) + 9.0);
+  vec3 N = normalize(vec3((a - 0.5) * ${gf(K.amp)} + (c3 - 0.5) * ${gf(K.amp * 0.4)}, 1.0, (b - 0.5) * ${gf(K.amp)} + (c3 - 0.5) * ${gf(K.amp * 0.4)}));
+  // rain: rings spreading on the water
+  if (ppRain > 0.01) {
+    vec2 rc = floor(p * 1.6), rf = fract(p * 1.6) - 0.5;
+    float h = pph(rc);
+    vec2 ro = (vec2(pph(rc + 1.3), pph(rc + 2.7)) - 0.5) * 0.5;
+    float ph = fract(ppT * 0.9 + h * 7.0);
+    float rr = length(rf - ro);
+    float ring = (1.0 - smoothstep(0.0, 0.05, abs(rr - ph * 0.45))) * (1.0 - ph) * step(h, ppRain);
+    N.xz += (rf - ro) / max(rr, 0.001) * ring * 0.6;
+    N = normalize(N);
+  }
+  vec3 V = normalize(cameraPosition - vPW);
+  vec3 R = reflect(-V, N); R.y = abs(R.y) + 0.03; R = normalize(R);
+  vec3 sky = ppSky(R, ppLite > 0.5 ? 0 : ${K.clouds ? 1 : 0});
+  float fres = ${gf(K.refl)} * (0.3 + 0.7 * pow(1.0 - max(dot(N, V), 0.0), 3.0));
+  vec3 wc = outgoingLight;
+  // the ripples catch the light
+  vec3 Ld = normalize(vec3(ppSun.x, 1.2, ppSun.z));
+  wc *= 1.0 + (dot(N, Ld) / Ld.y - 1.0) * ${gf(K.lightK)} * pTop;
+  // outdoors at night the water goes properly dark, so the moon and the lamps can shine on it
+  wc *= 1.0 - 0.45 * ppNight * step(0.9, ppRefl);
+#ifdef PPW_SEA
+  #define PPW_DEEP
+  float ds = (0.5 - vPL.z) * vPS.z;
+  wc = mix(wc, wc * vec3(1.12, 1.22, 1.16) + vec3(0.02, 0.05, 0.04), smoothstep(5.0, 0.0, ds) * 0.7);
+#endif
+#ifdef PPW_POOL
+  vec2 q = p * 1.3;
+  q += vec2(sin(q.y * 1.3 + ppT * 0.8), sin(q.x * 1.1 - ppT * 0.7)) * 0.45;
+  q += vec2(sin(q.y * 2.1 - ppT * 0.6), sin(q.x * 1.9 + ppT * 0.5)) * 0.25;
+  float cs = pow(max(0.0, 1.0 - abs(sin(q.x * 2.2))), 8.0) + pow(max(0.0, 1.0 - abs(sin(q.y * 2.2))), 8.0);
+  wc += wc * cs * 0.45 * pTop;
+#endif
+  wc = mix(wc, sky, clamp(fres * ppRefl, 0.0, 1.0) * pTop);
+  // the sun (or the moon) glinting, and little sparkles
+  float g1 = pow(max(dot(R, ppSun), 0.0), 300.0) * (1.0 - ppNight) * smoothstep(-0.05, 0.1, ppSun.y) + pow(max(dot(R, ppMoon), 0.0), 900.0) * ppNight * 0.2;
+  g1 *= step(0.82, ppn(p * 9.0 + vec2(ppT * 1.7, ppT * 1.1)));
+  wc += vec3(1.0, 0.93, 0.8) * g1 * 2.2 * ppClear * ppRefl * pTop;
+  float sk = step(0.93, ppn(p * 7.0 + vec2(ppT * 1.3, -ppT * 0.9))) * step(0.6, ppn(p * 1.1 - ppT * 0.15 + fl));
+  wc += vec3(1.0, 0.95, 0.85) * sk * ${gf(K.spark)} * (0.5 * (1.0 - ppNight) + 0.06) * ppClear * ppRefl * pTop;
+#ifdef PPW_FLOW
+  vec2 F = ppFlow / max(length(ppFlow), 0.001);
+  float along = dot(p, F), across = dot(p, vec2(-F.y, F.x));
+  float streak = smoothstep(0.66, 0.9, ppn(vec2(across * 3.0, along * 0.5 - ppT * length(ppFlow) * 0.9)));
+  float dark = smoothstep(0.55, 0.8, ppn(vec2(across * 1.2 + 3.0, along * 0.35 - ppT * length(ppFlow) * 0.5)));
+  wc *= 1.0 - dark * 0.12 * pTop;
+  wc += vec3(0.9, 0.97, 1.0) * streak * 0.32 * pTop * (1.0 - ppNight * 0.6);
+#endif
+#ifdef PPW_OCEAN
+  #define PPW_DEEP
+#endif
+#ifdef PPW_SEA
+  float wv = sin(ds * 3.2 - ppT * 1.6 + a * 2.5);
+  float foam = smoothstep(1.4, 0.0, ds) * (0.55 + 0.45 * wv) + smoothstep(0.3, 0.0, ds) * 0.7;
+  foam += (1.0 - smoothstep(0.0, 0.1, abs(ds - (1.8 + sin(ppT * 0.5) * 0.6)))) * 0.55 * smoothstep(0.4, 0.6, b);
+  foam *= smoothstep(0.3, 0.6, ppn(p * 2.2 + vec2(ppT * 0.25, 0.0)) + 0.25);
+  wc = mix(wc, vec3(0.95, 0.98, 1.0) * mix(1.0, 0.35, ppNight), clamp(foam, 0.0, 1.0) * pTop);
+#endif
+#ifdef PPW_DEEP
+  // far out, the sea melts into the sky
+  float far = smoothstep(32.0, 95.0, length(vPW.xz - cameraPosition.xz));
+  wc = mix(wc, ppSky(normalize(vec3(-V.x, 0.03, -V.z)), 0), far * 0.85);
+#endif
+  outgoingLight = wc;
+}`;
+  function waterize(m, kind = 'still', flow) {
+    if (!NEWLOOK || !m || m.userData.water) return m;
+    const K = WATER_KIND[kind] || WATER_KIND.still;
+    m.userData.water = kind;
+    const flowU = { value: new THREE.Vector2(...(flow || [0, 0])) };
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, SKY, { ppFlow: flowU });
+      sh.vertexShader = 'varying vec3 vPW; varying vec3 vPL; varying vec3 vPN; varying vec3 vPS;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+  vec4 pwW = vec4(transformed, 1.0);
+  #ifdef USE_INSTANCING
+    pwW = instanceMatrix * pwW;
+  #endif
+  pwW = modelMatrix * pwW;
+  vPW = pwW.xyz; vPL = position; vPN = normal;
+  vPS = vec3(length(modelMatrix[0].xyz), length(modelMatrix[1].xyz), length(modelMatrix[2].xyz));`);
+      sh.fragmentShader = `#define PPW_${kind.toUpperCase()}\nvarying vec3 vPW; varying vec3 vPL; varying vec3 vPN; varying vec3 vPS;\nuniform vec2 ppFlow;\n` + SKY_GLSL
+        + sh.fragmentShader.replace('#include <opaque_fragment>', WATER_FRAG(K) + '\n\t#include <opaque_fragment>');
+    };
+    m.customProgramCacheKey = () => 'ppwater-' + kind;
+    m.needsUpdate = true;
+    return m;
+  }
+  waterize(M.water, 'still');
+  waterize(M.sea, 'sea');
+  const isVox = (m) => !!(m && m.userData && m.userData.vox);
+  // the block style: undersides darker, the lower part of every side a little darker, so things sit on the ground
+  function voxelize(m) {
+    if (!NEWLOOK || !m || m.userData.vox) return m;
+    m.userData.vox = true;
+    m.onBeforeCompile = (sh) => {
+      sh.vertexShader = 'varying float vVox;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvVox = normal.y < -0.5 ? 0.66 : (normal.y > 0.5 ? 1.0 : (position.y < 0.0 ? 0.78 : 1.0));');
+      sh.fragmentShader = 'varying float vVox;\n' + sh.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb *= vVox;');
+    };
+    m.customProgramCacheKey = () => 'ppvox';
+    return m;
+  }
+  const vlam = () => voxelize(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+  // ...and every block a shade lighter or darker than its neighbour (decided once, so nothing flickers when it moves)
+  const JIT = 0.1;
+  const hash3 = (x, y, z) => { const s = Math.sin(x * 127.1 + y * 74.7 + z * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const jitK = (h) => 1 + (h - 0.5) * JIT;
+  const jitMats = new Map();
+  function jitterMat(m, h) {
+    const b = Math.round((h - 0.5) * 6);
+    const key = m.uuid + '|' + b;
+    let v = jitMats.get(key);
+    if (!v) {
+      v = m.clone();
+      v.userData = {};
+      v.color.multiplyScalar(1 + b * 0.017);
+      voxelize(v);
+      plainMats.add(v);
+      jitMats.set(key, v);
+    }
+    return v;
+  }
+  const jitPos = new V3();
+  function styleBlocks(root, seed) {
+    if (!NEWLOOK) return;
+    root.updateMatrixWorld(true);
+    let n = 0;
+    root.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !plainMats.has(o.material) || o.material.userData.vox) return;
+      let h;
+      if (seed != null) h = hash3(seed, n++, 7.3);
+      else { o.getWorldPosition(jitPos); h = hash3(jitPos.x, jitPos.y, jitPos.z); }
+      o.material = jitterMat(o.material, h);
+    });
+  }
   // the dirt patches on a dog take the color of their main kind of dirt
   const dirtMats = new Map();
   function dirtMaterial(kind) {
@@ -1124,6 +1388,9 @@ window.VP_ART = (function () {
   function buildItem(type) {
     const g = new THREE.Group();
     (BUILDERS[type] || BUILDERS.plant)(g);
+    let seed = 0;
+    for (let k = 0; k < type.length; k++) seed = (seed * 31 + type.charCodeAt(k)) % 9973;
+    styleBlocks(g, seed);
     return g;
   }
 
@@ -2110,14 +2377,17 @@ window.VP_ART = (function () {
     const { x0, x1, z0, z1 } = T.bbox;
     const fades = [];
     const roofs = (T.def.roofs || []).map((rf) => {
-      const cap = new THREE.MeshLambertMaterial({ color: '#ffffff' });
-      const side = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+      const cap = vlam();
+      const side = vlam();
       fades.push(cap, side);
       return { rf, cap, side, caps: [], bodies: [] };
     });
-    const caps = [], bodies = [];
+    const caps = [], bodies = [], wcaps = [];
     // "outer": the land around a place is drawn as ground too (at outer.h), so sunken bits inside can be lower than it
+    // (or as open sea, with outer.water)
     const OUT = st.outer || null;
+    const seaMat = (c) => waterize(new THREE.MeshLambertMaterial({ color: c, emissive: '#1f6f9a', emissiveIntensity: 0.1 }), 'ocean');
+    const OW = OUT && OUT.water && NEWLOOK ? seaMat('#ffffff') : null;
     const bottom = OUT ? OUT.h : st.bottom ?? -1.2;
     const M0 = OUT ? OUT.margin || 12 : 0;
     const C = new THREE.Color();
@@ -2136,7 +2406,7 @@ window.VP_ART = (function () {
         if (OUT && !T.inside(cx, cz)) {
           let lo = OUT.h;
           for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (T.inside(cx + dx, cz + dz)) lo = Math.min(lo, T.height(cx + dx, cz + dz));
-          caps.push([cx, OUT.h - 0.06, cz, 1, 0.12, 1, hash2(cx, cz) < 0.5 ? st.outside : OUT.b || st.outside]);
+          (OW ? wcaps : caps).push([cx, OUT.h - 0.06, cz, 1, 0.12, 1, hash2(cx, cz) < 0.5 ? st.outside : OUT.b || st.outside]);
           if (lo < OUT.h - 0.05) bodies.push([cx, (lo + OUT.h - 0.12) / 2, cz, 1, OUT.h - 0.12 - lo, 1, OUT.rock || st.rock || st.side]);
           continue;
         }
@@ -2182,18 +2452,18 @@ window.VP_ART = (function () {
     }
     const make = (list, mtl) => {
       if (!list.length) return null;
-      const m = new THREE.InstancedMesh(geo(1, 1, 1), mtl || new THREE.MeshLambertMaterial({ color: '#ffffff' }), list.length);
+      const m = new THREE.InstancedMesh(geo(1, 1, 1), mtl || vlam(), list.length);
       m.frustumCulled = false;
       list.forEach(([x, y, z, w, h, d, col], n) => {
         m4b.compose(ptmp.set(x, y, z), qtmp.setFromAxisAngle(UPY, 0), stmp.set(w, Math.max(0.01, h), d));
         m.setMatrixAt(n, m4b);
-        m.setColorAt(n, C.set(col));
+        m.setColorAt(n, jitColor(C.set(col), m4b));
       });
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       root.add(m);
       return m;
     };
-    make(caps); make(bodies);
+    make(caps); make(bodies); make(wcaps, OW);
     const outRoofs = roofs.map((r) => {
       make(r.caps, r.cap); make(r.bodies, r.side);
       // instanced colors carry the look; these materials only fade while you are underneath
@@ -2202,10 +2472,11 @@ window.VP_ART = (function () {
     if (OUT) {
       // flat land further out, framing the drawn cells
       const X0 = Math.floor(x0) - M0, X1 = Math.ceil(x1) + M0, Z0 = Math.floor(z0) - M0, Z1 = Math.ceil(z1) + M0, W = 160, y = OUT.h - 0.06;
-      box(root, X1 - X0 + 2 * W, 0.12, W, st.outside, (X0 + X1) / 2, y, Z0 - W / 2);
-      box(root, X1 - X0 + 2 * W, 0.12, W, st.outside, (X0 + X1) / 2, y, Z1 + W / 2);
-      box(root, W, 0.12, Z1 - Z0, st.outside, X0 - W / 2, y, (Z0 + Z1) / 2);
-      box(root, W, 0.12, Z1 - Z0, st.outside, X1 + W / 2, y, (Z0 + Z1) / 2);
+      const far = OW ? seaMat(st.outside) : st.outside;
+      box(root, X1 - X0 + 2 * W, 0.12, W, far, (X0 + X1) / 2, y, Z0 - W / 2);
+      box(root, X1 - X0 + 2 * W, 0.12, W, far, (X0 + X1) / 2, y, Z1 + W / 2);
+      box(root, W, 0.12, Z1 - Z0, far, X0 - W / 2, y, (Z0 + Z1) / 2);
+      box(root, W, 0.12, Z1 - Z0, far, X1 + W / 2, y, (Z0 + Z1) / 2);
     } else {
       // the space around a place: lower ground, so the shape reads from above
       box(root, 160, 0.1, 160, st.outside, 0, bottom - 0.05, 0);
@@ -2228,7 +2499,7 @@ window.VP_ART = (function () {
         list.push([cx, h, cz]);
       }
     }
-    const m = new THREE.InstancedMesh(geo(1, st.h, 1), new THREE.MeshLambertMaterial({ color: '#ffffff' }), list.length);
+    const m = new THREE.InstancedMesh(geo(1, st.h, 1), vlam(), list.length);
     const C = new THREE.Color();
     list.forEach(([x, h, z], n) => {
       placeInst(m, n, x, h + st.h / 2 - 0.02, z, 1, 0, 1);
@@ -2460,12 +2731,13 @@ window.VP_ART = (function () {
   // lots of plain axis-aligned boxes as one mesh: push [x, y, z, w, h, d, color]
   function boxBatch(root, list, mtl) {
     if (!list.length) return null;
-    const m = new THREE.InstancedMesh(geo(1, 1, 1), mtl || new THREE.MeshLambertMaterial({ color: '#ffffff' }), list.length);
+    const plain = !mtl || isVox(mtl);
+    const m = new THREE.InstancedMesh(geo(1, 1, 1), mtl || vlam(), list.length);
     const C = new THREE.Color();
     list.forEach(([x, y, z, w, h, d, col], n) => {
       m4b.compose(ptmp.set(x, y, z), qtmp.setFromAxisAngle(UPY, 0), stmp.set(w, Math.max(0.005, h), d));
       m.setMatrixAt(n, m4b);
-      m.setColorAt(n, C.set(col));
+      m.setColorAt(n, plain ? jitColor(C.set(col), m4b) : C.set(col));
     });
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
     root.add(noCull(m));
@@ -2473,7 +2745,10 @@ window.VP_ART = (function () {
   }
   // after a place is built: every plain box (same shared material per color) becomes one instance of a single mesh.
   // Phones draw a few meshes far faster than thousands. Groups marked noBake (moving things, sparkles) are left alone.
-  const BAKEMAT = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+  const BAKEMAT = voxelize(new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+  const jc = new THREE.Color();
+  // a block's colour with its little shade of difference (only with the new look)
+  const jitColor = (col, M4) => (NEWLOOK && M4 ? jc.copy(col).multiplyScalar(jitK(hash3(M4.elements[12], M4.elements[13], M4.elements[14]))) : col);
   function bakeStatic(root) {
     if (!THREE.Matrix4.prototype.invert || !THREE.InstancedMesh) return null;
     root.updateMatrixWorld(true);
@@ -2493,7 +2768,7 @@ window.VP_ART = (function () {
       S4.makeScale(p.width, p.height, p.depth);
       M4.multiplyMatrices(inv, o.matrixWorld).multiply(S4);
       m.setMatrixAt(n, M4);
-      m.setColorAt(n, o.material.color);
+      m.setColorAt(n, isVox(o.material) ? o.material.color : jitColor(o.material.color, M4));
       o.parent.remove(o);
     });
     m.instanceColor.needsUpdate = true;
@@ -2653,8 +2928,9 @@ window.VP_ART = (function () {
       },
     });
     // ---------- water: the pond, the creek and its little falls ----------
-    const WMAT = new THREE.MeshLambertMaterial({ color: '#b4dcff', emissive: '#0b2a44', emissiveIntensity: 0.35 });
-    const WL = [], BED = [], FOAM = [];
+    const WMAT = waterize(new THREE.MeshLambertMaterial({ color: '#b4dcff', emissive: '#0b2a44', emissiveIntensity: 0.35 }), 'still');
+    const WMATC = waterize(new THREE.MeshLambertMaterial({ color: '#b4dcff', emissive: '#0b2a44', emissiveIntensity: 0.35 }), 'flow', [0, 0.7]);
+    const WL = [], WLC = [], BED = [], FOAM = [];
     const hx = (c) => [1, 3, 5].map((k) => parseInt(c.slice(k, k + 2), 16) / 255);
     const wcol = (target) => { const c = hx(target), m = hx('#b4dcff'); return '#' + c.map((v, k) => Math.round(Math.min(1, v / m[k]) * 255).toString(16).padStart(2, '0')).join(''); };
     const DEEP = wcol('#3f8ed0'), MID = wcol('#55a5dc'), SHALLOW = wcol('#7cc3ea'), CREEK = wcol('#6fbde8');
@@ -2667,7 +2943,7 @@ window.VP_ART = (function () {
       let shore = 9;
       for (let rr = 1; rr <= 3 && shore === 9; rr++) for (let a = -rr; a <= rr; a++) for (const b of [-rr, rr]) if ((P.inside(x + a, z + b) && P.water(x + a, z + b) === null) || (P.inside(x + b, z + a) && P.water(x + b, z + a) === null)) shore = Math.min(shore, rr);
       const col = creek ? CREEK : shore <= 1 ? SHALLOW : shore === 2 ? MID : DEEP;
-      WL.push([x, w - 0.05, z, 1, 0.1, 1, col]);
+      (creek ? WLC : WL).push([x, w - 0.05, z, 1, 0.1, 1, col]);
       BED.push([x, -1.5, z, 1, 0.1, 1, hash2(x, z) < 0.5 ? '#6d6a4e' : '#5f5d45']);
       (creek ? creekCells : pondCells).push([x, z, w, nearShore]);
       // a little fall where the creek drops to the next pool (south)
@@ -2675,6 +2951,7 @@ window.VP_ART = (function () {
       if (wn !== null && wn < w - 0.05) { FOAM.push([x, (w + wn) / 2, z + 0.5, 1, w - wn, 0.12, '#dff3ff']); FOAM.push([x, wn + 0.03, z + 0.75, 0.9, 0.06, 0.4, '#f4fbff']); }
     });
     boxBatch(parkRoot, WL, WMAT);
+    boxBatch(parkRoot, WLC, WMATC);
     boxBatch(parkRoot, BED);
     boxBatch(parkRoot, FOAM);
     // sparkles drifting on the falls
@@ -2746,7 +3023,6 @@ window.VP_ART = (function () {
     }
     sb(0, 3.05, 19.4, 4.2, 0.12, 0.12, '#2f3b36'); sb(0, 2.75, 19.4, 4.2, 0.06, 0.06, '#2f3b36');
     for (let k = -3; k <= 3; k++) sb(k * 0.6, 2.9, 19.4, 0.05, 0.3, 0.05, '#2f3b36');
-    { const s = textSprite('🌳 Neighborhood Park', 0.42); s.position.set(0, 3.45, 19.4); parkRoot.add(s); }
     { const s = textSprite('🏠 Home', 0.62); s.position.set(0, 1.9, 20.6); parkRoot.add(s); }
     // the street outside the gate
     sb(0, -0.02, 22.3, 140, 0.08, 1.6, '#cfcac0'); sb(0, -0.05, 25.6, 140, 0.06, 5, '#5f6368');
@@ -2767,7 +3043,7 @@ window.VP_ART = (function () {
     const FX = P.PLAZA.x, FZ = P.PLAZA.z;
     sb(FX, 0.22, FZ, 4.4, 0.44, 3.2, '#bdb3a2'); sb(FX, 0.22, FZ, 3.2, 0.44, 4.4, '#bdb3a2');
     sb(FX, 0.47, FZ, 4.5, 0.08, 3.3, '#a69c8c'); sb(FX, 0.47, FZ, 3.3, 0.08, 4.5, '#a69c8c');
-    const FW = new THREE.MeshLambertMaterial({ color: '#62b0e3', emissive: '#0b2a44', emissiveIntensity: 0.3 });
+    const FW = waterize(new THREE.MeshLambertMaterial({ color: '#62b0e3', emissive: '#0b2a44', emissiveIntensity: 0.3 }), 'still');
     box(parkRoot, 3.9, 0.06, 2.7, FW, FX, 0.42, FZ); box(parkRoot, 2.7, 0.06, 3.9, FW, FX, 0.42, FZ);
     sb(FX, 0.9, FZ, 0.7, 1.2, 0.7, '#b3a998'); sb(FX, 1.55, FZ, 1.9, 0.18, 1.9, '#a69c8c'); box(parkRoot, 1.6, 0.05, 1.6, FW, FX, 1.66, FZ);
     sb(FX, 1.95, FZ, 0.4, 0.6, 0.4, '#b3a998'); sb(FX, 2.3, FZ, 0.8, 0.12, 0.8, '#a69c8c'); sb(FX, 2.45, FZ, 0.22, 0.2, 0.22, '#c9bfae');
@@ -3585,7 +3861,7 @@ window.VP_ART = (function () {
   // (three.js r128 can draw the plain ones with the instanced shader). They follow the originals every frame.
   const IMAT = { win: M.window.clone(), lamp: M.lamp.clone(), bulbs: M.lamp.clone() };
   IMAT.win.emissive = new THREE.Color('#ffb24d');
-  const syncIMats = () => { IMAT.win.color.copy(M.window.color); IMAT.win.emissiveIntensity = clamp((M.lamp.emissiveIntensity - 0.7) / 0.85, 0, 1) * 0.75; IMAT.lamp.emissiveIntensity = M.lamp.emissiveIntensity; IMAT.bulbs.emissiveIntensity = M.lamp.emissiveIntensity; };
+  const syncIMats = () => { IMAT.win.color.copy(M.window.color); IMAT.win.emissiveIntensity = clamp((M.lamp.emissiveIntensity - 0.7) / 0.85, 0, 1) * (NEWLOOK ? 1.2 : 0.75); IMAT.lamp.emissiveIntensity = M.lamp.emissiveIntensity; IMAT.bulbs.emissiveIntensity = M.lamp.emissiveIntensity; };
   // ----- bake a group's plain boxes into one mesh with its own material (so it can fade on its own) -----
   function bakeGroup(group) {
     if (!THREE.Matrix4.prototype.invert || !THREE.InstancedMesh) { group.userData.noBake = true; return { mats: fadeable(group), hide: [] }; }
@@ -3605,14 +3881,14 @@ window.VP_ART = (function () {
     const M4 = new THREE.Matrix4(), S4 = new THREE.Matrix4();
     for (const [k, list] of Object.entries(lists)) {
       if (!list.length) continue;
-      const mtl = k === 'body' ? new THREE.MeshLambertMaterial({ color: '#ffffff' }) : k === 'win' ? IMAT.win : IMAT.lamp;
+      const mtl = k === 'body' ? vlam() : k === 'win' ? IMAT.win : IMAT.lamp;
       const m = new THREE.InstancedMesh(geo(1, 1, 1), mtl, list.length);
       list.forEach((o, n) => {
         const p = o.geometry.parameters;
         S4.makeScale(p.width, p.height, p.depth);
         M4.multiplyMatrices(inv, o.matrixWorld).multiply(S4);
         m.setMatrixAt(n, M4);
-        if (k === 'body') m.setColorAt(n, o.material.color);
+        if (k === 'body') m.setColorAt(n, isVox(o.material) ? o.material.color : jitColor(o.material.color, M4));
         o.parent.remove(o);
       });
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
@@ -3840,7 +4116,7 @@ window.VP_ART = (function () {
       }
     }
     // ---------- the river ----------
-    const WMAT = new THREE.MeshLambertMaterial({ color: '#8fc4e6', emissive: '#0b2a44', emissiveIntensity: 0.3 });
+    const WMAT = waterize(new THREE.MeshLambertMaterial({ color: '#8fc4e6', emissive: '#0b2a44', emissiveIntensity: 0.3 }), 'flow', [0, 0.45]);
     const WL = [];
     for (let i = 18; i < 34; i++) for (let j = -54; j < 36; j++) {
       const x = i + 0.5, z = j + 0.5;
@@ -4146,7 +4422,7 @@ window.VP_ART = (function () {
       // the rim round the eight-sided basin
       for (const sx of [-1, 1]) { box(g, 0.28, 0.2, 3.5, '#a99c86', sx * 2.21, 0.55, 0); box(g, 3.5, 0.2, 0.28, '#a99c86', 0, 0.55, sx * 2.21); }
       for (const sx of [-1, 1]) for (const sz of [-1, 1]) { box(g, 0.28, 0.2, 0.62, '#a99c86', sx * 1.61, 0.55, sz * 2.0); box(g, 0.62, 0.2, 0.28, '#a99c86', sx * 2.0, 0.55, sz * 1.61); }
-      const FW = new THREE.MeshLambertMaterial({ color: '#5fa9d8', emissive: '#0b2a44', emissiveIntensity: 0.3 });
+      const FW = waterize(new THREE.MeshLambertMaterial({ color: '#5fa9d8', emissive: '#0b2a44', emissiveIntensity: 0.3 }), 'still');
       box(g, 4.2, 0.06, 3.0, FW, 0, 0.44, 0); box(g, 3.0, 0.06, 4.2, FW, 0, 0.44, 0);
       box(g, 0.8, 1.6, 0.8, '#c7baa2', 0, 1.1, 0); box(g, 1.7, 0.2, 1.7, '#a99c86', 0, 1.95, 0); box(g, 1.4, 0.05, 1.4, FW, 0, 2.06, 0);
       box(g, 0.6, 0.8, 0.6, '#c7baa2', 0, 2.45, 0); box(g, 0.9, 0.16, 0.9, '#a99c86', 0, 2.92, 0);
@@ -4363,10 +4639,11 @@ window.VP_ART = (function () {
     cat.position.set(-9.0, 2.65, 17.5); cat.rotation.y = 0; cat.visible = false; cat.userData.noBake = true;
     root.add(cat); q.cat = cat;
     q.puddles = pivot(root); q.puddles.userData.noBake = true;
+    const PUD = waterize(new THREE.MeshLambertMaterial({ color: '#8fb3cf' }), 'puddle');
     for (let k = 0; k < 9; k++) {
       const x = (r() * 2 - 1) * 10, z = -13 + r() * 13;
       if (Math.hypot(x - F.x, z - F.z) < 3.5) continue;
-      box(q.puddles, 0.9 + r() * 0.7, 0.02, 0.6 + r() * 0.5, '#8fb3cf', x, 0.06, z);
+      box(q.puddles, 0.9 + r() * 0.7, 0.02, 0.6 + r() * 0.5, PUD, x, 0.06, z);
     }
     q.puddles.visible = false;
     // ---------- the hidden courtyard ----------
@@ -4693,6 +4970,7 @@ window.VP_ART = (function () {
     root.add(sea);
     const foam = new THREE.Mesh(geo(60, 0.05, 0.45), new THREE.MeshLambertMaterial({ color: '#ffffff', transparent: true, opacity: 0.8 }));
     root.add(foam);
+    if (NEWLOOK) foam.visible = false;
     const seaRect = { x0: -40, x1: 40, z0: -80, z1: q.high };
     ponds.push(seaRect);
     q.sea = { mesh: sea, rect: seaRect, foam };
@@ -5818,7 +6096,7 @@ window.VP_ART = (function () {
     const T = terrain({ walk, blocks: o.blocks || [], areas: o.areas || [], roofs: [] });
     drawTerrain(root, T, { topA: o.floor[0], topB: o.floor[1], topC: o.floor[2] || o.floor[0], side: o.side || '#a1887f', rock: o.side || '#a1887f',
       outside: o.outside || '#8e8e93', stair: o.stair || '#cfd8dc', stairSide: o.stairSide || '#90a4ae', tone: o.tone, path: o.path, pathA: o.pathA, pathB: o.pathB,
-      outer: { h: 0, b: o.outside2 || o.outside || '#8e8e93', margin: 10 } });
+      outer: { h: 0, b: o.outside2 || o.outside || '#8e8e93', margin: 10, water: !!o.sea } });
     curT = T;
     const H = o.wallH || 2.8, wc = o.wall || ['#efe3d0', '#e6d7c0'], trim = o.trim || '#8d6e4c';
     if (o.walls !== false) {
@@ -6273,7 +6551,7 @@ window.VP_ART = (function () {
     const h = hall(root, { w: 26, d: 20, floor: ['#e3f2f7', '#d6ecf3', '#eaf6fa'], wall: ['#d6ecf3', '#cfe7f0'], trim: '#4fb3e0', wallH: 4.4, blocks: [POOL], loop: { x: 11, z0: 5, z1: 8.5 }, mat: '#4fb3e0',
       tone: (x, z) => (x > POOL.x0 - 0.6 && x < POOL.x1 + 0.6 && z > POOL.z0 - 0.6 && z < POOL.z1 + 0.6 ? '#ffffff' : null) });
     const { station, staff, solid, sign, plant, bench, round } = h;
-    box(root, 18, 0.06, 10, '#4fb3e0', 0, 0.02, -2);
+    box(root, 18, 0.06, 10, waterize(new THREE.MeshLambertMaterial({ color: '#4fb3e0' }), 'pool'), 0, 0.02, -2);
     for (let l = 0; l < 4; l++) box(root, 16, 0.02, 0.2, '#1f6fa8', 0, 0.06, -5.75 + l * 2.5);
     box(root, 18.4, 0.12, 0.2, '#ffffff', 0, 0.06, -7.1); box(root, 18.4, 0.12, 0.2, '#ffffff', 0, 0.06, 3.1); box(root, 0.2, 0.12, 10.2, '#ffffff', 9.1, 0.06, -2);
     const ripples = [];
@@ -6304,7 +6582,7 @@ window.VP_ART = (function () {
 
   // ----- mini golf by the sea (outdoors) -----
   function buildGolfPlace(root) {
-    const h = hall(root, { w: 30, d: 24, floor: ['#7cc56a', '#76bf63', '#83cb70'], walls: false, outside: '#6fb4e6', outside2: '#5aa4dc',
+    const h = hall(root, { w: 30, d: 24, floor: ['#7cc56a', '#76bf63', '#83cb70'], walls: false, outside: '#6fb4e6', outside2: '#5aa4dc', sea: true,
       tone: (x, z) => (z < -9.5 ? (hash2(x, z) < 0.5 ? '#ecd9a4' : '#e3cd93') : (Math.abs(x) < 1.3 || Math.abs(z - 1.5) < 0.7) ? (hash2(x, z) < 0.5 ? '#d7ccc8' : '#cfc3bf') : null),
       env: { sky: null }, loop: { x: 9, z0: 1.5, z1: 8 } });
     const { station, staff, solid, round, sign, bench, lampPost } = h;
@@ -6393,7 +6671,7 @@ window.VP_ART = (function () {
 
   function buildLocation(id, root) {
     curT = null;
-    try { return buildLocationRaw(id, root); } finally { curT = null; }
+    try { const out = buildLocationRaw(id, root); styleBlocks(root); return out; } finally { curT = null; }
   }
   function buildLocationRaw(id, root) {
     if (/^v[a-z]+$/.test(id) && !['park'].includes(id)) return buildVenue(id, root);
@@ -6927,5 +7205,6 @@ window.VP_ART = (function () {
     wallMaterial, floorMaterial, swatchURL, buildPark, daylight, createWeatherFX,
     buildLocation, buildCritter, dirtMaterial,
     icon, thumbURL, hasThumb, scentFX, setScentGold,
+    NEWLOOK, SKY, buildSkyDome, waterize, voxelize, boxBatch,
   };
 })();

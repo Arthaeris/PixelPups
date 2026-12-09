@@ -334,6 +334,7 @@
     }
   }
   const SUN_DIR = new THREE.Vector3(-0.35, 1.4, 0.15).normalize();   // high, from the left: shadows fall to the right without darkening whole rooms
+  const lightDir = SUN_DIR.clone();   // where the light comes from right now: at home always SUN_DIR, outdoors the sun (or the moon) of the hour
   if (NEW3) {
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 1.18;
@@ -352,7 +353,7 @@
     const step = (span * 2) / sunLight.shadow.mapSize.x;
     const fx = Math.round(focus.x / step) * step, fz = Math.round(focus.z / step) * step;
     sunLight.target.position.set(fx, focus.y, fz);
-    sunLight.position.set(fx, focus.y, fz).addScaledVector(SUN_DIR, 40);
+    sunLight.position.set(fx, focus.y, fz).addScaledVector(lightDir, 40);
     if (C.right !== span) { C.left = -span; C.right = span; C.top = span; C.bottom = -span; C.near = 1; C.far = 100; C.updateProjectionMatrix(); }
   }
   // everything solid casts and catches shadows; see-through things (water, glass, glows, blob shadows) don't
@@ -374,9 +375,11 @@
     const mat = new THREE.ShaderMaterial({
       uniforms: { tColor: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2() }, cnear: { value: 0.5 }, cfar: { value: 300 }, ink: { value: 0.62 }, grade: { value: new THREE.Vector3(1, 1, 1) }, sat: { value: 1 }, edges: { value: 1 },
         // photo mode: depth of field, vignette, grain, contrast, black & white, sepia
-        dof: { value: 0 }, focusD: { value: 10 }, aper: { value: 0 }, px: { value: new THREE.Vector2() }, vig: { value: 0 }, grain: { value: 0 }, contrast: { value: 1 }, mono: { value: 0 }, sepia: { value: 0 }, lift: { value: 0 }, seed: { value: 0 }, aspect: { value: 0.5 } },
+        dof: { value: 0 }, focusD: { value: 10 }, aper: { value: 0 }, px: { value: new THREE.Vector2() }, vig: { value: 0 }, grain: { value: 0 }, contrast: { value: 1 }, mono: { value: 0 }, sepia: { value: 0 }, lift: { value: 0 }, seed: { value: 0 }, aspect: { value: 0.5 },
+        tBloom: { value: null }, bloomK: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: [
+        'uniform sampler2D tBloom; uniform float bloomK;',
         'uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 texel; uniform float cnear; uniform float cfar; uniform float ink; uniform vec3 grade; uniform float sat; uniform float edges;',
         'uniform float dof; uniform float focusD; uniform float aper; uniform vec2 px; uniform float vig; uniform float grain; uniform float contrast; uniform float mono; uniform float sepia; uniform float lift; uniform float seed; uniform float aspect;',
         'varying vec2 vUv;',
@@ -410,6 +413,7 @@
         '    if (d0 > cfar * 0.98) e = 0.0;',
         '    col *= 1.0 - ink * e * (1.0 - blur);',
         '  }',
+        '  if (bloomK > 0.0) col += texture2D(tBloom, vUv).rgb * bloomK;',
         '  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));',
         '  col = mix(vec3(l), col, sat) * grade;',
         '  col = max(vec3(0.0), (col - 0.18) * contrast + 0.18);',
@@ -431,17 +435,69 @@
     const scene = new THREE.Scene();
     scene.add(quad);
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    // the glow: bright things (lamps, lit windows, glints on water) bleed a soft light around them. A bright pass at
+    // half (or quarter) size, four steps down and back up again, then added in the colour pass. Strong at night, faint by day.
+    const VQ = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+    const fsm = (frag, uniforms) => new THREE.ShaderMaterial({ uniforms, vertexShader: VQ, fragmentShader: frag, depthTest: false, depthWrite: false });
+    const brightM = fsm('uniform sampler2D tSrc; uniform vec2 px; uniform float thr; varying vec2 vUv;'
+      + 'void main() { vec3 c = (texture2D(tSrc, vUv + px * vec2(-0.5, -0.5)).rgb + texture2D(tSrc, vUv + px * vec2(0.5, -0.5)).rgb + texture2D(tSrc, vUv + px * vec2(-0.5, 0.5)).rgb + texture2D(tSrc, vUv + px * vec2(0.5, 0.5)).rgb) * 0.25;'
+      + ' float l = max(c.r, max(c.g, c.b)); float k = clamp((l - thr) / max(thr * 0.6, 0.05), 0.0, 1.0); gl_FragColor = vec4(min(c * k * k, vec3(8.0)), 1.0); }',
+    { tSrc: { value: null }, px: { value: new THREE.Vector2() }, thr: { value: 1 } });
+    const downM = fsm('uniform sampler2D tSrc; uniform vec2 px; varying vec2 vUv;'
+      + 'void main() { vec3 c = texture2D(tSrc, vUv).rgb * 4.0 + texture2D(tSrc, vUv - px).rgb + texture2D(tSrc, vUv + px).rgb + texture2D(tSrc, vUv + vec2(px.x, -px.y)).rgb + texture2D(tSrc, vUv + vec2(-px.x, px.y)).rgb; gl_FragColor = vec4(c / 8.0, 1.0); }',
+    { tSrc: { value: null }, px: { value: new THREE.Vector2() } });
+    const upM = fsm('uniform sampler2D tSrc; uniform sampler2D tBase; uniform vec2 px; varying vec2 vUv;'
+      + 'void main() { vec3 c = (texture2D(tSrc, vUv + vec2(-px.x, 0.0)).rgb + texture2D(tSrc, vUv + vec2(px.x, 0.0)).rgb + texture2D(tSrc, vUv + vec2(0.0, -px.y)).rgb + texture2D(tSrc, vUv + vec2(0.0, px.y)).rgb) * 2.0;'
+      + ' c += texture2D(tSrc, vUv - px).rgb + texture2D(tSrc, vUv + px).rgb + texture2D(tSrc, vUv + vec2(px.x, -px.y)).rgb + texture2D(tSrc, vUv + vec2(-px.x, px.y)).rgb;'
+      + ' gl_FragColor = vec4(c / 12.0 + texture2D(tBase, vUv).rgb, 1.0); }',
+    { tSrc: { value: null }, tBase: { value: null }, px: { value: new THREE.Vector2() } });
+    const fsScene = new THREE.Scene(), fsQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), brightM);
+    fsQuad.frustumCulled = false; fsScene.add(fsQuad);
+    const fsDraw = (m, target) => { fsQuad.material = m; renderer.setRenderTarget(target); renderer.render(fsScene, cam); };
+    const black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); black.needsUpdate = true;
+    const chain = [];
+    let chainKey = '', halfOK = false;
+    const glow = { k: 0, thr: 1 };
+    const makeChain = (w, h, q) => {
+      chain.forEach((c) => c.dispose()); chain.length = 0;
+      const sh = q >= 2 ? 1 : 2;
+      let bw = Math.max(1, w >> sh), bh = Math.max(1, h >> sh);
+      const mk = (W, H) => new THREE.WebGLRenderTarget(Math.max(1, W), Math.max(1, H), { type: halfOK ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false });
+      for (let i = 0; i < 5; i++) { chain.push(mk(bw, bh)); bw >>= 1; bh >>= 1; }
+      for (let i = 0; i < 4; i++) chain.push(mk(chain[i].width, chain[i].height));
+      chainKey = w + 'x' + h + 'q' + q;
+    };
+    function bloom() {
+      const q = look.quality;
+      if (q <= 0 || glow.k < 0.005 || !halfOK) return black;   // without bright colours white labels would glow too
+      const key = rt.width + 'x' + rt.height + 'q' + q;
+      if (key !== chainKey) makeChain(rt.width, rt.height, q);
+      brightM.uniforms.tSrc.value = rt.texture;
+      brightM.uniforms.px.value.set(1 / rt.width, 1 / rt.height);
+      brightM.uniforms.thr.value = halfOK ? glow.thr : Math.min(glow.thr, 0.85);
+      fsDraw(brightM, chain[0]);
+      for (let i = 1; i < 5; i++) { downM.uniforms.tSrc.value = chain[i - 1].texture; downM.uniforms.px.value.set(1 / chain[i - 1].width, 1 / chain[i - 1].height); fsDraw(downM, chain[i]); }
+      let src = chain[4];
+      for (let i = 3; i >= 0; i--) {
+        const dst = chain[5 + i];
+        upM.uniforms.tSrc.value = src.texture; upM.uniforms.tBase.value = chain[i].texture; upM.uniforms.px.value.set(1 / src.width, 1 / src.height);
+        fsDraw(upM, dst);
+        src = dst;
+      }
+      return src.texture;
+    }
     const make = (w, h) => {
       if (rt) rt.dispose();
       // half-float keeps dark colours smooth; phones that can't render to it fall back to normal 8-bit
       const ext = renderer.extensions;
       const half = !!(ext && ext.has && (ext.has('EXT_color_buffer_half_float') || ext.has('EXT_color_buffer_float')));
+      halfOK = half;
       rt = new THREE.WebGLRenderTarget(w, h, { samples: 4, type: half ? THREE.HalfFloatType : THREE.UnsignedByteType, depthTexture: new THREE.DepthTexture(w, h) });
       mat.uniforms.tColor.value = rt.texture;
       mat.uniforms.tDepth.value = rt.depthTexture;
     };
     return {
-      mat,
+      mat, glow,
       render(sc, camr) {
         renderer.getDrawingBufferSize(size);
         if (!rt || rt.width !== size.x || rt.height !== size.y) make(size.x, size.y);
@@ -455,6 +511,9 @@
         mat.uniforms.edges.value = look.quality > 0 ? 1 : 0;
         renderer.setRenderTarget(rt);
         renderer.render(sc, camr);
+        const bt = bloom();
+        mat.uniforms.tBloom.value = bt;
+        mat.uniforms.bloomK.value = bt === black ? 0 : glow.k;
         renderer.setRenderTarget(null);
         renderer.render(scene, cam);
       },
@@ -471,6 +530,69 @@
     const g = post.mat.uniforms.grade.value;
     g.set(...[0, 1, 2].map((n) => 1 + ((a[1][n] + (b[1][n] - a[1][n]) * t) - 1) * k));
     post.mat.uniforms.sat.value = 1 + ((a[2] + (b[2] - a[2]) * t) - 1) * k;
+  }
+
+  // ----- the sky: colours by the hour, the sun and the moon moving across it, clouds by the weather -----
+  const skyDome = NEW3 && ART.buildSkyDome ? ART.buildSkyDome() : null;
+  if (skyDome) { skyDome.visible = false; world.add(skyDome); }
+  // [hour, colour high up, the glow around a low sun]
+  const SKYPAL = [[0, '#060b22', '#000000'], [4.8, '#0c1336', '#000000'], [6, '#5574b4', '#ff8f4f'], [7.4, '#4f93e2', '#3a2a14'], [16.6, '#4f93e2', '#2a2010'],
+    [18, '#5470b0', '#ff7f40'], [19.3, '#28285a', '#9c3f6a'], [20.6, '#060b22', '#000000'], [24, '#060b22', '#000000']];
+  const CLOUD_COVER = { sun: 0.3, clouds: 0.62, rain: 0.86, storm: 0.95, fog: 0.92, snow: 0.8 };
+  const skyA = new THREE.Color(), skyB = new THREE.Color(), skyGrey = new THREE.Color('#9aa4ad'), cloudDay = new THREE.Color('#ffffff'), cloudNight = new THREE.Color('#2a3150'), cloudRain = new THREE.Color('#9aa3ad');
+  const SUN_AZ = Math.atan2(SUN_DIR.z, SUN_DIR.x);
+  const sunV = new THREE.Vector3(), moonV = new THREE.Vector3(), lt1 = new THREE.Vector3(), lt2 = new THREE.Vector3();
+  const arcDir = (out, az, el) => out.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+  const withMinEl = (out, v, minEl) => { const el = Math.asin(clamp(v.y, -1, 1)); return el >= minEl ? out.copy(v) : arcDir(out, Math.atan2(v.z, v.x), minEl); };
+  function updateSky(hour, W, L, E, outdoors) {
+    const U = ART.SKY;
+    if (!U || !NEW3) return;   // the plain look (older library) has no sky, glow or water shaders
+    U.ppT.value = animT;
+    // the sun rises at 6 and sets at 18, swinging past the spot the home's light comes from at midday
+    const dayT = (hour - 6) / 12;
+    arcDir(sunV, SUN_AZ + (hour - 12.5) * 0.21, Math.sin(Math.PI * dayT) * 1.25 * (dayT > 0 && dayT < 1 ? 1 : 0.35));
+    // the moon climbs over the far side (in front of the camera), highest around midnight
+    const mh = (hour + 12) % 24, mT = (mh - 6) / 12;
+    arcDir(moonV, -Math.PI / 2 + (mh - 12) * 0.17, Math.sin(Math.PI * mT) * 0.95);
+    U.ppSun.value.copy(sunV); U.ppMoon.value.copy(moonV);
+    // shadows outdoors follow the sun by day and the moon by night (never too low, so streets don't go dark)
+    if (outdoors) {
+      const dayK = clamp((hour - 5.4) / 1.4, 0, 1) * clamp((19.0 - hour) / 1.4, 0, 1);
+      withMinEl(lt1, sunV, 0.66); withMinEl(lt2, moonV, 0.8);
+      lightDir.copy(lt2).lerp(lt1, dayK).normalize();
+    } else lightDir.copy(SUN_DIR);
+    // colours: the hour's palette, greyed by clouds, all one colour in fog
+    let i = 0;
+    while (i < SKYPAL.length - 2 && hour >= SKYPAL[i + 1][0]) i++;
+    const a = SKYPAL[i], b = SKYPAL[i + 1], t = clamp((hour - a[0]) / (b[0] - a[0]), 0, 1);
+    const cl = clamp((1 - W.light) * 2.6, 0, 1);
+    U.ppHor.value.copy(world.background);
+    U.ppZen.value.copy(skyA.set(a[1])).lerp(skyB.set(b[1]), t).lerp(skyGrey, cl * 0.75 * (1 - L.night * 0.7));
+    U.ppGlow.value.copy(skyA.set(a[2])).lerp(skyB.set(b[2]), t).multiplyScalar(1 - cl * 0.85);
+    let cover = CLOUD_COVER[weatherId] != null && W !== CALM ? CLOUD_COVER[weatherId] : 0.25;
+    U.ppNight.value = L.night;
+    U.ppStars.value = 0;
+    if (E && E.sky) {
+      // places with their own sky (the fairy realm, the moon)
+      U.ppHor.value.set(E.sky);
+      U.ppZen.value.copy(U.ppHor.value).multiplyScalar(0.72);
+      U.ppGlow.value.setRGB(0, 0, 0);
+      if (loc === 'moon') { U.ppNight.value = 1; cover = 0; U.ppStars.value = 1; }
+    }
+    if (W.fog) U.ppZen.value.lerp(U.ppHor.value, 0.85);
+    U.ppCloud.value = cover;
+    U.ppClear.value = clamp(1 - (cover - 0.4) * 2.2, 0, 1);
+    U.ppStars.value = Math.max(U.ppStars.value, clamp(L.night * 1.3 - 0.2, 0, 1) * U.ppClear.value);
+    U.ppCloudCol.value.copy(cloudDay).lerp(cloudNight, L.night).lerp(cloudRain, cl * 0.8 * (1 - L.night * 0.6)).add(skyA.copy(U.ppGlow.value).multiplyScalar(0.25));
+    U.ppRain.value = outdoors && W.precip === 'rain' ? (W.lightning ? 0.9 : 0.6) : 0;
+    U.ppRefl.value = place === 'home' ? 0.45 : E && E.dark ? 0 : E && E.lit ? 0.4 : 1;
+    U.ppLite.value = look.quality > 0 ? 0 : 1;
+    if (post) {
+      // the glow: faint by day, stronger as night falls
+      const n = place === 'park' && E && E.dark ? 1 : L.night;
+      post.glow.k = 0.06 + 0.5 * n;
+      post.glow.thr = 1.7 - 0.62 * n;   // never below plain white, so labels and snow don't glow
+    }
   }
 
   const homeRoot = pivot(world);
@@ -584,6 +706,7 @@
   let selStyle = null;     // { kind: 'wall'|'floor', id }
   let placeRot = 0;
   let walkDist = 0;
+  let walkLog = null, snapWant = 0;   // what happened on this walk, for the recap at home
   let walkEarn = 0;
   let walkTotal = 0;       // meters walked on this walk (for the records page)
   let tiredWarned = false;
@@ -713,6 +836,9 @@
     hemiLight.intensity = LUX * HEMI_K * ((E && E.hemi != null ? E.hemi * (E.dark || E.lit ? 1 : 1 - 0.4 * L.night) : L.hemi) * (1 - deep) + lightning * 0.8);
     sunLight.intensity = LUX * SUN_K * ((E && E.sun != null ? E.sun * (E.dark || E.lit ? 1 : 1 - 0.5 * L.night) : L.sun) * (1 - deep) + lightning * 1.2);
     setGrade(hourNow, place === 'home' || !!(E && (E.dark || E.lit)));
+    const outdoors = place === 'park' && !(E && (E.dark || E.lit));
+    if (skyDome) skyDome.visible = outdoors;
+    updateSky(hourNow, W, L, E, outdoors);
     ART.M.lamp.emissiveIntensity = 0.65 + (E && E.dark ? 1 : L.night) * 0.9;
     ART.M.window.color.copy(dayWindow).lerp(nightWindow, L.night);
     playerLight.visible = !!(E && E.dark);
@@ -899,8 +1025,10 @@
         if (sunLight.shadow.mapSize.x !== ms) { sunLight.shadow.mapSize.set(ms, ms); if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; } }
         placeSun(camLook, 8 + camDist * 0.55);
       }
+      if (skyDome) skyDome.position.copy(camera.position);
       if (look.raw) renderer.render(world, camera); else post.render(world, camera);
     } else renderer.render(world, camera);
+    if (snapWant) recapAfterDraw();
     if (on) shiftBack();
   }
   function withShift(fn) {
@@ -1249,6 +1377,7 @@
     });
     buildStairs();
     buildInnerWalls(true);
+    try { buildYard(); } catch (e) { console.warn('yard', e); }
   }
 
   // gardens: grass, an open sky and a low picket fence on the outside edges
@@ -1279,6 +1408,345 @@
       const r = ART.mulberry32(cx * 31 + cz * 17 + k)();
       box(roomGroup, 0.1, 0.12, 0.1, '#6ba95a', x0 + 0.3 + r * (C - 0.6), 0.06, z0 + 0.3 + ((r * 7) % 1) * (C - 0.6));
     }
+  }
+
+  // =====================================================================
+  // The yard: the plot of land your home stands on. A striped lawn, a picket fence with a gate,
+  // a stone path out to the street, neighbors across the road. You can decorate it, make it bigger,
+  // and build an agility park out there whose running order you tap (or draw) in a zoomed-out view.
+  // =====================================================================
+  const yardRoot = pivot(homeRoot);
+  const yardGroup = pivot(yardRoot);    // lawn, fence, street, neighbors
+  const yardItemsG = pivot(yardRoot);   // what you placed
+  const yardViz = pivot(yardRoot);      // grid, course numbers and the dashed line (only while editing)
+  const YARD_M = [3, 5, 7];             // lawn around the house, per yard size
+  const YARD_PRICE = [0, 450, 1200];    // to grow to size 2, then 3
+  const yard = () => {
+    if (!state.plot || typeof state.plot !== 'object') state.plot = { size: 1, items: [], order: [] };
+    if (!Array.isArray(state.plot.items)) state.plot.items = [];
+    if (!Array.isArray(state.plot.order)) state.plot.order = [];
+    return state.plot;
+  };
+  const yardOK = (t) => !!D.ITEMS[t] && !!(D.ITEMS[t].garden || D.ITEMS[t].agility || t === 'kennel');
+  const yardCount = (t) => (visit ? 0 : yard().items.filter((it) => it.type === t).length);
+  const yKey = (it) => it.i + ',' + it.j;
+  let yardB = null, yardPath = new Set(), yardSub = 'place', yardDraft = null;
+  function yardBounds() {
+    const C = CHUNK, down = home().chunks.filter(([cx]) => !isUpChunk(cx));
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const [cx, cz] of down) { x0 = Math.min(x0, cx * C); z0 = Math.min(z0, cz * C); x1 = Math.max(x1, cx * C + C); z1 = Math.max(z1, cz * C + C); }
+    if (!isFinite(x0)) { x0 = z0 = 0; x1 = z1 = C; }
+    const m = YARD_M[(visit ? 1 : clamp(yard().size || 1, 1, 3)) - 1];
+    const B = { x0: x0 - m, z0: z0 - m, x1: x1 + m, z1: z1 + m };
+    // anything you placed keeps its spot, even if the house moved
+    if (!visit) for (const it of yard().items) { B.x0 = Math.min(B.x0, it.i - 1); B.z0 = Math.min(B.z0, it.j - 1); B.x1 = Math.max(B.x1, it.i + 2); B.z1 = Math.max(B.z1, it.j + 2); }
+    return B;
+  }
+  const inYard = (i, j) => !!yardB && i >= yardB.x0 && i < yardB.x1 && j >= yardB.z0 && j < yardB.z1;
+  const isYardTile = (i, j) => inYard(i, j) && !hasChunk(Math.floor(i / CHUNK), Math.floor(j / CHUNK)) && !yardPath.has(i + ',' + j);
+  const yardItemAt = (i, j) => (visit ? null : yard().items.find((it) => it.i === i && it.j === j) || null);
+  // one side of the yard as a frame: a runs along the fence, v goes out from it
+  function yardEdge(side, B) {
+    switch (side) {
+      case 'n': return { len: B.x1 - B.x0, ax: true, at: (a, v) => [B.x0 + a, B.z0 - v] };
+      case 'w': return { len: B.z1 - B.z0, ax: false, at: (a, v) => [B.x0 - v, B.z0 + a] };
+      case 'e': return { len: B.z1 - B.z0, ax: false, at: (a, v) => [B.x1 + v, B.z0 + a] };
+      default: return { len: B.x1 - B.x0, ax: true, at: (a, v) => [B.x0 + a, B.z1 + v] };
+    }
+  }
+  const YARD_LOOK = {
+    spring: { lawn: ['#7dbf58', '#73b350'], wild: '#9cc878', leaf: ['#f6b8cf', '#f2a3c1', '#fbd6e3', '#7cc25a'], hedge: '#5d9e45', flower: ['#ff8fb1', '#ffd45c', '#b89cff', '#ffffff'] },
+    summer: { lawn: ['#74b653', '#6aaa4b'], wild: '#93bf72', leaf: ['#4f9a3c', '#5fae48', '#468c36'], hedge: '#4f8f3c', flower: ['#ff6f7d', '#ffd45c', '#ff9f43', '#c58cff'] },
+    autumn: { lawn: ['#a4b85c', '#98ad53'], wild: '#b7b679', leaf: ['#e0892e', '#d4612a', '#e8b23a', '#b8452c'], hedge: '#6d8a3e', flower: ['#e8823a', '#d9503f', '#f0b43c', '#a8553a'] },
+    winter: { lawn: ['#eef3f7', '#e3ebf1'], wild: '#f3f6f9', leaf: ['#3f7d4a', '#356f40'], hedge: '#4d7d50', flower: ['#ffffff', '#e3ebf1'] },
+  };
+  function buildYard() {
+    yardGroup.clear(); yardItemsG.clear(); yardViz.clear();
+    yardPath = new Set();
+    if (!ART.boxBatch) return;
+    const C = CHUNK;
+    // a room built over the lawn: what stood there goes back to your inventory
+    if (!visit) {
+      const Y = yard(), back = Y.items.filter((it) => hasChunk(Math.floor(it.i / C), Math.floor(it.j / C)));
+      if (back.length) {
+        for (const it of back) { Y.items.splice(Y.items.indexOf(it), 1); state.inventory[it.type] = (state.inventory[it.type] || 0) + 1; }
+        setTimeout(() => toast(`${back.length === 1 ? D.ITEMS[back[0].type].name + ' went' : back.length + ' yard things went'} back to your inventory`), 600);
+      }
+    }
+    const B = (yardB = yardBounds());
+    const L = YARD_LOOK[seasonOf(clockNow.month)] || YARD_LOOK.summer, winter = L === YARD_LOOK.winter;
+    const R = ART.mulberry32(7 + B.x0 * 13 + B.z0 * 7 + (B.x1 - B.x0) * 31);
+    const pick = (a) => a[Math.floor(R() * a.length) % a.length];
+    const base = [], deco = [];
+    const W = B.x1 - B.x0, Hh = B.z1 - B.z0;
+    // the land all around, then the mown lawn in stripes
+    base.push([(B.x0 + B.x1) / 2, -0.12, (B.z0 + B.z1) / 2, W + 70, 0.1, Hh + 70, L.wild]);
+    for (let x = B.x0; x < B.x1; x++) base.push([x + 0.5, -0.06, (B.z0 + B.z1) / 2, 1, 0.1, Hh, L.lawn[(x - B.x0) & 1]]);
+    // the path: from the front door straight out to the gate
+    const Dr = doorSpot();
+    let side = 's', gateA = W / 2;
+    if (Dr) {
+      const g = doorGeo(Dr), [ox, oz] = g.out;
+      side = Dr.side;
+      gateA = g.along === 'x' ? g.ex - B.x0 : g.ez - B.z0;
+      for (let k = 1; k < 30; k++) {
+        const i = g.i + ox * k, j = g.j + oz * k;
+        if (!inYard(i, j) || hasChunk(Math.floor(i / C), Math.floor(j / C))) break;
+        yardPath.add(i + ',' + j);
+        base.push([i + 0.5, -0.005, j + 0.5, 1, 0.02, 1, winter ? '#dfe4e8' : '#e2d6bf']);
+        const s = 0.62 + R() * 0.1, jx = (R() - 0.5) * 0.12, jz = (R() - 0.5) * 0.12;
+        deco.push([i + 0.5 + jx, 0.02, j + 0.5 + jz, s, 0.05, s, R() < 0.5 ? '#cdbfa6' : '#d8cbb2']);
+        if (k % 2 === 1 && !winter) for (const sd of [-1, 1]) deco.push([i + 0.5 + (oz ? sd * 0.62 : 0), 0.1, j + 0.5 + (ox ? sd * 0.62 : 0), 0.16, 0.2, 0.16, pick(L.flower)]);
+      }
+    }
+    // the picket fence all round, with a gate where the path goes out
+    const fence = winter ? '#ffffff' : '#f7f2e8';
+    const EDGES = ['n', 's', 'w', 'e'];
+    for (const sd of EDGES) {
+      const E = yardEdge(sd, B);
+      const gap = sd === side ? [gateA - 0.55, gateA + 0.55] : null;
+      const put = (a, v, y, la, h, lv, col, L2 = deco) => { const [x, z] = E.at(a, v); L2.push(E.ax ? [x, y, z, la, h, lv, col] : [x, y, z, lv, h, la, col]); };
+      for (let a = 0; a <= E.len + 0.01; a += 0.5) { if (gap && a > gap[0] - 0.05 && a < gap[1] + 0.05) continue; put(a, 0, 0.27, 0.09, 0.54, 0.09, fence); }
+      const rails = gap ? [[0, gap[0]], [gap[1], E.len]] : [[0, E.len]];
+      for (const [a0, a1] of rails) if (a1 - a0 > 0.05) for (const y of [0.18, 0.38]) put((a0 + a1) / 2, 0, y, a1 - a0, 0.06, 0.05, fence);
+      if (gap) for (const a of gap) { put(a, 0, 0.42, 0.16, 0.84, 0.16, fence); put(a, 0, 0.9, 0.2, 0.12, 0.2, fence); }
+      // a hedge and trees on the far side of the fence (not where the street is)
+      if (sd !== side) {
+        for (let a = 0.6; a < E.len - 0.4; a += 1.05) if (R() < 0.8) put(a, 0.55, 0.28, 1.0, 0.56, 0.6, L.hedge);
+        for (let a = -2 + R() * 2; a < E.len + 3; a += 2.4 + R() * 1.4) {
+          const v = 2 + R() * 2.2, h = 0.9 + R() * 0.7, [x, z] = E.at(a, v);
+          yardTree(deco, x, z, h, L, R, winter);
+        }
+      }
+    }
+    // in the corners of the lawn: flower beds (and the lawn gets a few daisies)
+    if (!winter) {
+      for (const [cx, cz] of [[B.x0 + 0.5, B.z0 + 0.5], [B.x1 - 0.5, B.z0 + 0.5], [B.x0 + 0.5, B.z1 - 0.5], [B.x1 - 0.5, B.z1 - 0.5]]) {
+        if (yardItemAt(Math.floor(cx), Math.floor(cz))) continue;
+        for (let k = 0; k < 5; k++) deco.push([cx + (R() - 0.5) * 0.7, 0.09, cz + (R() - 0.5) * 0.7, 0.14, 0.18, 0.14, pick(L.flower)]);
+      }
+      for (let k = 0; k < (W * Hh) / 9; k++) {
+        const x = B.x0 + R() * W, z = B.z0 + R() * Hh;
+        if (!hasChunk(Math.floor(x / C), Math.floor(z / C)) && !yardPath.has(Math.floor(x) + ',' + Math.floor(z))) deco.push([x, 0.0, z, 0.08, 0.04, 0.08, R() < 0.6 ? '#ffffff' : pick(L.flower)]);
+      }
+    } else {
+      // winter: soft drifts along the fence
+      for (let k = 0; k < (W + Hh) / 2; k++) { const x = B.x0 + R() * W, z = R() < 0.5 ? B.z0 + 0.3 : B.z1 - 0.3; deco.push([x, 0.02, z, 0.6 + R() * 0.5, 0.08, 0.35, '#ffffff']); }
+    }
+    // the street in front of the gate, and the neighbors across the road
+    {
+      const E = yardEdge(side, B), put = (a, v, y, la, h, lv, col, L2 = deco) => { const [x, z] = E.at(a, v); L2.push(E.ax ? [x, y, z, la, h, lv, col] : [x, y, z, lv, h, la, col]); };
+      const a0 = -24, a1 = E.len + 24, mid = (a0 + a1) / 2, len = a1 - a0;
+      put(mid, 1.2, -0.02, len, 0.06, 1.2, winter ? '#e9eef2' : '#d9d4cc', base);
+      for (let a = a0; a < a1; a += 1.5) put(a, 1.2, 0.012, 0.05, 0.01, 1.2, '#c4beb4', base);
+      put(mid, 1.86, 0.0, len, 0.08, 0.14, '#bdb6ab', base);
+      put(mid, 3.9, -0.04, len, 0.06, 3.9, winter ? '#8c9097' : '#6b6f78', base);
+      for (let a = a0; a < a1; a += 1.6) put(a, 3.9, -0.005, 0.8, 0.01, 0.1, '#f5f1e6');
+      put(mid, 5.94, 0.0, len, 0.08, 0.14, '#bdb6ab', base);
+      put(mid, 6.6, -0.02, len, 0.06, 1.2, winter ? '#e9eef2' : '#d9d4cc', base);
+      // the path continues across the verge, and a mailbox stands by the gate
+      put(gateA, 0.3, -0.01, 1, 0.04, 0.6, winter ? '#dfe4e8' : '#e2d6bf', base);
+      put(gateA + 1.5, 0.45, 0.42, 0.08, 0.84, 0.08, '#7a5a3b');
+      put(gateA + 1.5, 0.45, 0.92, 0.26, 0.22, 0.42, '#3b6fd1');
+      put(gateA + 1.65, 0.45, 1.02, 0.03, 0.22, 0.06, '#e8453c');
+      // street lamps
+      for (let a = gateA - 8; a < E.len + 10; a += 8) if (a > -8) { put(a, 0.95, 0.9, 0.08, 1.8, 0.08, '#3a3f4a'); put(a, 0.95, 1.86, 0.24, 0.16, 0.24, '#ffe9a8'); }
+      // the neighbors: little houses with a hedge in front
+      const WALLS = ['#f3d9b1', '#cfe3f0', '#f2c4c4', '#d9ead3', '#e8d8f0', '#f6e7a8'], ROOFS = ['#c0554a', '#4f6d8f', '#6c8f4f', '#8a5a7a', '#b0703a'];
+      for (let a = gateA - 15 + R() * 3; a < E.len + 14; a += 7.5 + R() * 1.5) {
+        const hw = 2.3 + R() * 0.5, hd = 1.6 + R() * 0.3, hh = 2.0 + R() * 0.4, v = 7.9 + hd, wc = pick(WALLS), rc = pick(ROOFS);
+        put(a, v, hh / 2, hw * 2, hh, hd * 2, wc);
+        for (let s = 0; s < 4; s++) put(a, v, hh + 0.18 + s * 0.3, hw * 2 + 0.3 - s * 0.95, 0.3, hd * 2 + 0.3 - s * 0.7, winter ? (s === 3 ? '#ffffff' : '#f0f4f8') : rc);
+        put(a, v - hd - 0.01, 0.6, 0.6, 1.2, 0.06, '#8a5a3b');
+        for (const sx of [-1, 1]) { put(a + sx * hw * 0.55, v - hd - 0.01, 1.3, 0.7, 0.55, 0.06, '#ffffff'); put(a + sx * hw * 0.55, v - hd - 0.02, 1.3, 0.58, 0.44, 0.06, '#9fc6e8'); }
+        put(a - hw * 0.55, v - hd - 0.45, 0.24, hw * 0.8, 0.48, 0.45, L.hedge);
+        put(a + hw * 0.55, v - hd - 0.45, 0.24, hw * 0.8, 0.48, 0.45, L.hedge);
+        if (R() < 0.7) { const [x, z] = E.at(a + hw + 1.3, v + 0.4); yardTree(deco, x, z, 1.1 + R() * 0.5, L, R, winter); }
+      }
+    }
+    ART.boxBatch(yardGroup, base);
+    ART.boxBatch(yardGroup, deco);
+    if (!visit) {
+      for (const it of yard().items) {
+        const g = ART.buildItem(it.type);
+        g.position.set(it.i + 0.5, 0, it.j + 0.5);
+        g.rotation.y = (it.rot || 0) * Math.PI / 2;
+        g.userData.yard = it;
+        yardItemsG.add(g);
+      }
+    }
+    buildYardViz();
+    yardRoot.visible = mode !== 'build';
+  }
+  function yardTree(L2, x, z, h, look, R, winter) {
+    L2.push([x, h / 2, z, 0.26, h, 0.26, '#7a5236']);
+    if (winter) {
+      for (let s = 0; s < 3; s++) { const w = 1.3 - s * 0.38; L2.push([x, h + s * 0.42, z, w, 0.44, w, look.leaf[s & 1]]); L2.push([x, h + s * 0.42 + 0.24, z, w * 0.8, 0.06, w * 0.8, '#ffffff']); }
+      return;
+    }
+    const w = 1.1 + R() * 0.4;
+    L2.push([x, h + 0.35, z, w, 0.8, w, look.leaf[Math.floor(R() * look.leaf.length)]]);
+    L2.push([x + (R() - 0.5) * 0.3, h + 0.95, z + (R() - 0.5) * 0.3, w * 0.7, 0.55, w * 0.7, look.leaf[Math.floor(R() * look.leaf.length)]]);
+    if (look === YARD_LOOK.autumn && R() < 0.6) for (let k = 0; k < 3; k++) L2.push([x + (R() - 0.5) * 1.6, 0.01, z + (R() - 0.5) * 1.6, 0.25, 0.02, 0.25, look.leaf[k % look.leaf.length]]);
+  }
+  // ----- the course numbers and the dashed line between them -----
+  const badgeTex = new Map();
+  function courseBadge(n, dim) {
+    const key = n + (dim ? 'd' : '');
+    if (!badgeTex.has(key)) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 96;
+      const x = c.getContext('2d');
+      x.fillStyle = 'rgba(30,20,60,0.25)'; x.beginPath(); x.arc(48, 51, 40, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#ffffff'; x.beginPath(); x.arc(48, 47, 40, 0, Math.PI * 2); x.fill();
+      x.fillStyle = dim ? '#b9b4c4' : '#ff7a59'; x.beginPath(); x.arc(48, 47, 32, 0, Math.PI * 2); x.fill();
+      x.fillStyle = '#ffffff'; x.font = 'bold 40px -apple-system, "Segoe UI", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(dim ? '+' : String(n), 48, 49);
+      badgeTex.set(key, new THREE.CanvasTexture(c));
+    }
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex.get(key), transparent: true, depthWrite: false, depthTest: false, sizeAttenuation: false }));
+    s.renderOrder = 41;
+    s.scale.set(0.055, 0.055, 1);
+    return s;
+  }
+  const dashMat = new THREE.MeshBasicMaterial({ color: '#ff7a59', transparent: true, opacity: 0.95, depthWrite: false });
+  const dashGeo = new THREE.BoxGeometry(1, 1, 1);
+  function yardOrderList() {
+    const Y = yard(), ag = Y.items.filter((it) => D.ITEMS[it.type] && D.ITEMS[it.type].agility);
+    const order = yardDraft || Y.order;
+    const done = order.map((k) => ag.find((it) => yKey(it) === k)).filter(Boolean);
+    return { ag, done, rest: ag.filter((it) => !done.includes(it)) };
+  }
+  function buildYardViz() {
+    yardViz.clear();
+    const on = place === 'home' && mode === 'decorate' && decoTab === 'yard' && !visit;
+    yardViz.visible = on;
+    if (!on || !yardB) return;
+    // the grid on the lawn while placing
+    if (yardSub === 'place') {
+      const pts = [];
+      for (let i = yardB.x0; i < yardB.x1; i++) for (let j = yardB.z0; j < yardB.z1; j++) {
+        if (!isYardTile(i, j)) continue;
+        pts.push(i, 0.015, j, i + 1, 0.015, j, i, 0.015, j, i, 0.015, j + 1);
+        if (!isYardTile(i + 1, j)) pts.push(i + 1, 0.015, j, i + 1, 0.015, j + 1);
+        if (!isYardTile(i, j + 1)) pts.push(i, 0.015, j + 1, i + 1, 0.015, j + 1);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      yardViz.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x3f6b2f, transparent: true, opacity: 0.35 })));
+    }
+    // the course: a number over each obstacle in running order, a dashed line from one to the next
+    const { done, rest } = yardOrderList();
+    done.forEach((it, n) => {
+      const b = courseBadge(n + 1);
+      b.position.set(it.i + 0.5, 1.45, it.j + 0.5);
+      yardViz.add(b);
+      const nx = done[n + 1];
+      if (!nx) return;
+      const ax = it.i + 0.5, az = it.j + 0.5, bx = nx.i + 0.5, bz = nx.j + 0.5, len = Math.hypot(bx - ax, bz - az), ang = Math.atan2(bx - ax, bz - az);
+      for (let t = 0.55; t < len - 0.5; t += 0.5) {
+        const m = new THREE.Mesh(dashGeo, dashMat);
+        m.position.set(ax + (bx - ax) * (t / len), 0.04, az + (bz - az) * (t / len));
+        m.scale.set(0.12, 0.02, 0.28);
+        m.rotation.y = ang;
+        yardViz.add(m);
+      }
+    });
+    if (yardSub === 'course') for (const it of rest) { const b = courseBadge(0, true); b.position.set(it.i + 0.5, 1.45, it.j + 0.5); yardViz.add(b); }
+  }
+  // the obstacle under a screen point (taps, and the finger drawing a line)
+  function yardAgilityAt(gp) {
+    let best = null, bd = 0.85;
+    for (const it of yard().items) {
+      if (!D.ITEMS[it.type] || !D.ITEMS[it.type].agility) continue;
+      const d = Math.hypot(gp.x - (it.i + 0.5), gp.z - (it.j + 0.5));
+      if (d < bd) { bd = d; best = it; }
+    }
+    return best;
+  }
+  function yardTap(gp) {
+    if (visit) return;
+    const i = Math.floor(gp.x), j = Math.floor(gp.z), Y = yard();
+    if (yardSub === 'course') {
+      const it = yardAgilityAt(gp);
+      if (!it) { toast('Tap an obstacle to give it the next number'); return; }
+      const k = yKey(it), D0 = yardDraft || (yardDraft = Y.order.slice());
+      const n = D0.indexOf(k);
+      if (n < 0) { D0.push(k); sfx('tap'); haptic(); }
+      else if (n === D0.length - 1) { D0.pop(); sfx('close'); }
+      else { toast(`That one is number ${n + 1}. Tap the last number to take it back, or Clear to start again`); return; }
+      buildYardViz(); renderInv();
+      return;
+    }
+    if (hasChunk(Math.floor(i / CHUNK), Math.floor(j / CHUNK))) { toast('That’s your house. Tap the lawn around it'); return; }
+    if (!inYard(i, j)) { toast(Y.size < 3 ? 'That’s past your fence. Expand the yard for more room' : 'That’s past your fence'); return; }
+    const ex = yardItemAt(i, j);
+    if (ex) {
+      Y.items.splice(Y.items.indexOf(ex), 1);
+      Y.order = Y.order.filter((k) => k !== yKey(ex));
+      state.inventory[ex.type] = (state.inventory[ex.type] || 0) + 1;
+      selectedInv = ex.type;
+      placeRot = ex.rot || 0;
+      afterYardChange();
+      toast(`Picked up ${D.ITEMS[ex.type].name}`);
+      return;
+    }
+    if (yardPath.has(i + ',' + j)) { toast('Keep the path to your door free'); return; }
+    if (!selectedInv || !(state.inventory[selectedInv] > 0) || !yardOK(selectedInv)) { toast('Pick something from the bar first'); return; }
+    Y.items.push({ type: selectedInv, i, j, rot: placeRot });
+    state.inventory[selectedInv]--;
+    if (state.inventory[selectedInv] <= 0) selectedInv = firstYardInv();
+    afterYardChange();
+    spawnEmoji('✨', new V3(i + 0.5, 0.6, j + 0.5), { size: 0.45, life: 0.8 });
+    sfx('plop');
+  }
+  // drawing the course: slide a finger from one obstacle to the next
+  function yardDraw(cx, cy) {
+    ndc.set((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    groundPlane.constant = 0;
+    const gp = new V3();
+    if (!raycaster.ray.intersectPlane(groundPlane, gp)) return;
+    const it = yardAgilityAt(gp);
+    if (!it) return;
+    const D0 = yardDraft || (yardDraft = []);
+    if (D0.includes(yKey(it))) return;
+    D0.push(yKey(it));
+    sfx('tap'); haptic();
+    buildYardViz(); renderInv();
+  }
+  function afterYardChange() {
+    buildYard();
+    renderInv();
+    save();
+  }
+  const firstYardInv = () => Object.keys(D.ITEMS).find((t) => state.inventory[t] > 0 && yardOK(t)) || null;
+  function setYardSub(s) {
+    if (s === 'course') { const { ag } = yardOrderList(); if (ag.length < 2) { toast('Place a few agility obstacles on the lawn first (Shop → Agility)'); return; } }
+    if (yardSub === 'course' && s !== 'course') yardCommit();
+    yardSub = s;
+    if (s === 'course') yardDraft = null;
+    buildYardViz(); renderInv();
+  }
+  function yardCommit() {
+    if (!yardDraft) return;
+    yard().order = yardDraft.slice();
+    yardDraft = null;
+    save();
+  }
+  function growYard() {
+    const Y = yard();
+    if (Y.size >= 3) { toast('Your yard is as big as it gets 🌳'); return; }
+    const price = YARD_PRICE[Y.size];
+    confirmBox('A bigger yard?', `Costs 🪙 ${price}. Your fence moves out ${YARD_M[Y.size] - YARD_M[Y.size - 1]} steps on every side: more lawn for gardens and a bigger agility park.`, `Expand for 🪙 ${price}`, state.coins >= price, () => {
+      if (state.coins < price) return;
+      state.coins -= price;
+      Y.size++;
+      afterYardChange();
+      updateHud();
+      sfx('pay');
+      toast('Your yard grew! More room for everything 🌳');
+    });
   }
 
   const furnRT = new Map();
@@ -1526,9 +1994,87 @@
       root.visible = false;
       scenes[id] = Object.assign({ id, root }, ART.buildLocation(id, root));
       addSeats(scenes[id]);
+      try { seasonize(root, id, scenes[id]); } catch (_) { /* a season is only a look */ }
     }
     return scenes[id];
   }
+  // =====================================================================
+  // Seasons you can see (by the real calendar): snow on the grass and frost on the trees in winter,
+  // red and gold leaves in autumn, blossom in spring. Summer is the place as it was built.
+  // =====================================================================
+  const SEASON_SKIP = new Set(['snowy', 'caves', 'moon', 'fairy', 'beach', 'carnival']);
+  const SEASON_TINT = {
+    winter: { low: ['#f7fbff', 0.86], high: ['#e4eef2', 0.4] },
+    autumn: { low: ['#b4ad5e', 0.22], high: null, leaves: ['#d9822b', '#c9562c', '#e3b23c', '#b8452c', '#cf9a33'] },
+    spring: { low: null, high: null, blossom: ['#f6b8cf', '#f3a2c1', '#fbe3ec', '#ffffff'] },
+  };
+  function seasonize(root, id, sc) {
+    if (!root || SEASON_SKIP.has(id) || VLOC[id]) return;
+    const ssn = seasonOf(clockNow.month), T = SEASON_TINT[ssn];
+    if (root.userData.ssn === ssn) return;
+    root.userData.ssn = ssn;
+    const base = (x, z) => (sc && sc.height ? sc.height(x, z) || 0 : 0);
+    const C = new THREE.Color(), hsl = {}, M4 = new THREE.Matrix4(), WP = new V3(), SRGB = THREE.SRGBColorSpace;
+    const green = (c) => { c.getHSL(hsl, SRGB); return hsl.h > 0.17 && hsl.h < 0.45 && hsl.s > 0.22 && hsl.l > 0.1; };
+    const h3 = (x, y, z) => { const v = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453; return v - Math.floor(v); };
+    // ground-level greens (grass, hedges, bushes) and greens up high (tree tops) change differently
+    const tint = (c, y, x, z) => {
+      if (!T || !green(c)) return false;
+      const hi = y - base(x, z) > 0.95, r = h3(x, y, z);
+      if (ssn === 'autumn' && hi) { if (r < 0.8) c.lerp(C.set(T.leaves[Math.floor(r * 97) % T.leaves.length]), 0.82); return true; }
+      if (ssn === 'spring' && hi) { if (r < 0.34) c.lerp(C.set(T.blossom[Math.floor(r * 97) % T.blossom.length]), 0.85); return true; }
+      const P = hi ? T.high : T.low;
+      if (!P) return false;
+      c.lerp(C.set(P[0]), P[1]);
+      return true;
+    };
+    root.updateMatrixWorld(true);
+    const col = new THREE.Color();
+    // everything keeps its own colours, so the next season starts from the place as it was built
+    root.traverse((o) => {
+      if (!o.isMesh || (o.userData && (o.userData.noSeason || o.userData.dog))) return;
+      const U = o.userData;
+      if (U.ssnFill) { o.material = U.ssnMat; U.ssnMat = null; U.ssnFill = false; o.instanceColor = null; }
+      if (o.isInstancedMesh && o.instanceColor) {
+        if (!U.ssnCol) U.ssnCol = o.instanceColor.array.slice();
+        else o.instanceColor.array.set(U.ssnCol);
+        let n = 0;
+        for (let i = 0; i < o.count; i++) {
+          o.getMatrixAt(i, M4);
+          WP.setFromMatrixPosition(M4).applyMatrix4(o.matrixWorld);
+          o.getColorAt(i, col);
+          if (tint(col, WP.y, WP.x, WP.z)) { o.setColorAt(i, col); n++; }
+        }
+        o.instanceColor.needsUpdate = true;
+      } else if (o.isInstancedMesh && o.material && !Array.isArray(o.material) && o.material.color && !o.material.map && o.count) {
+        // one colour for every instance (tree tops): each instance gets its own colour, the material goes white
+        const mc = o.material.color.clone();
+        if (!T || !green(mc)) return;
+        for (let i = 0; i < o.count; i++) {
+          o.getMatrixAt(i, M4);
+          WP.setFromMatrixPosition(M4).applyMatrix4(o.matrixWorld);
+          col.copy(mc);
+          tint(col, WP.y, WP.x, WP.z);
+          o.setColorAt(i, col);
+        }
+        if (!o.instanceColor) return;
+        o.instanceColor.needsUpdate = true;
+        U.ssnMat = o.material;
+        U.ssnFill = true;
+        o.material = o.material.clone();
+        o.material.color.set('#ffffff');
+      } else if (o.material && !Array.isArray(o.material) && o.material.color && !o.material.map) {
+        if (U.ssnMat) { o.material = U.ssnMat; U.ssnMat = null; }
+        o.getWorldPosition(WP);
+        col.copy(o.material.color);
+        if (!tint(col, WP.y, WP.x, WP.z)) return;
+        U.ssnMat = o.material;
+        o.material = o.material.clone();
+        o.material.color.copy(col);
+      }
+    });
+  }
+
   let loc = 'park';
   let S = null, parkColliders = [], sniffSpots = [], parkWater = null;
   // the player places, as places you walk around in (scene ids start with v: vmall, vpool…)
@@ -1542,6 +2088,7 @@
     if (S) S.root.visible = false;
     loc = D.LOCATIONS[id] || VLOC[id] ? id : 'park';
     S = sceneOf(loc);
+    try { seasonize(S.root, loc, S); } catch (_) { /* a season is only a look */ }
     parkRoot = S.root;
     parkColliders = S.colliders;
     sniffSpots = S.spots;
@@ -1658,21 +2205,45 @@
     document.querySelectorAll('[data-dact]').forEach((b) => { const f = CARD_FEAT[b.dataset.dact]; b.classList.toggle('rlocked', !!f && !unlockedFeat(f)); });
     // dock buttons only show up once they do something
     document.querySelectorAll('.dock [data-act=tricks]').forEach((b) => b.classList.toggle('hidden', !unlockedFeat('tricks')));
-    const lb = $('leashBtn');
-    if (lb) lb.classList.toggle('hidden', !unlockedFeat('offleash'));
+    refreshLeashBtn();
     document.querySelectorAll('.decoTab[data-tab=style]').forEach((b) => b.classList.toggle('rlocked', !unlockedFeat('styles')));
     renderRankRow();
   }
   // the rank bar in the menu
+  // "Next up" at the top of the menu: the next rank, the next star somewhere, and the next new place
+  function nextStarPlace() {
+    const open = Object.keys(D.LOCATIONS).filter((id) => locUnlocked(id) && starProgress(id).next);
+    if (!open.length) return null;
+    if (place === 'park' && open.includes(loc)) return loc;
+    const lw = state.locWalks || {};
+    return open.sort((a, b) => (lw[b] || 0) - (lw[a] || 0) || starProgress(b).have / starProgress(b).next - starProgress(a).have / starProgress(a).next)[0];
+  }
   function renderRankRow() {
     const el = $('rankRow');
     if (!el) return;
+    const row = (act, ic, title, sub, a, b, val) => `<button class="nuRow" data-act="${act}"><span class="nuIc">${ic}</span><span class="rkTxt"><span class="nuTop"><b>${esc(title)}</b><em>${esc(val)}</em></span><small>${esc(sub)}</small><span class="track"><span class="fill" style="width:${b ? Math.round(clamp(a / b, 0, 1) * 100) : 100}%"></span></span></span></button>`;
     const I = rankInfo(), r = rank();
-    const pct = I.need ? Math.round((I.into / I.need) * 100) : 100;
-    const key = `${r}|${pct}`;
-    if (el.dataset.k === key) return;
-    el.dataset.k = key;
-    el.innerHTML = `${rankBadge(r)}<span class="rkTxt"><b>${esc(rankTitle(r))}</b><small>${I.need ? `${I.into} / ${I.need} XP to rank ${r + 1}` : 'Highest rank!'}</small><span class="track"><span class="fill" style="width:${pct}%"></span></span></span>`;
+    let html = '<span class="nuHead">Next up</span>';
+    if (I.need) {
+      const U = Object.values(D.RANK_UNLOCKS).find((x) => x.rank === r + 1);
+      html += row('ranks', rankBadge(r), U ? `Rank ${r + 1}: ${U.name}` : `Rank ${r + 1}`, U ? U.text : 'Walks, tricks and care all earn XP', I.into, I.need, `${I.into} / ${I.need} XP`);
+    } else html += row('ranks', rankBadge(r), rankTitle(r), 'Highest rank!', 1, 1, '');
+    const sp = nextStarPlace();
+    if (sp) {
+      const P = starProgress(sp);
+      html += row('ranks', `<span class="nuStar">${IC('star')}</span>`, `Star ${P.s + 1} in ${D.LOCATIONS[sp].name}`, 'Walks, finds and hidden spots there count', P.have, P.next, `${Math.floor(P.have)} / ${P.next}`);
+    }
+    const nx = Object.keys(D.LOCATIONS).find((id) => !locUnlocked(id) && locNext(id));
+    if (nx) {
+      const open = reqsOf(nx).filter((U) => U.kind !== 'portal' && (() => { const [a, b] = reqProgress(U); return a < b; })());
+      if (open.length) {
+        const [a, b] = reqProgress(open[0]);
+        html += row('walk', `<span class="nuLock">${IC('lock')}</span>`, 'A new place to explore', plain(reqText(open[0])), a, b, `${Math.floor(a)} / ${b}`);
+      }
+    }
+    if (el.dataset.k === html) return;
+    el.dataset.k = html;
+    el.innerHTML = html;
   }
   function openRanks() {
     const r = rank(), I = rankInfo();
@@ -4464,6 +5035,7 @@
   function startMeetScene(mine, other, kind, opts = {}) {
     const pm = mine.root.position, po = other.root.position;
     const center = opts.center || new V3((pm.x + po.x) / 2, 0, (pm.z + po.z) / 2);
+    if (walkLog && other && other.name) { walkLog.met.push(other.name); recapMoment(3); walkGoalEv('meetdog', 1); }
     const sc = meetScene = { a: mine, b: other, kind, phase: 'meet', t: 0, center, axis: opts.axis != null ? opts.axis : Math.atan2(po.x - pm.x, po.z - pm.z), extra: 0, chosen: null, called: false, psi: 0, dir: 1, swaps: 0, mirror: !!opts.mirror, remote: !!other.isRemote };
     // with another player's dog, each game moves its own dog (the mirror side plays the other dog's part)
     for (const d of other.isRemote ? [mine] : [mine, other]) {
@@ -5059,12 +5631,17 @@
     if (stay.length) toast(`${stay.join(' & ')} ${stay.length > 1 ? 'are' : 'is'} too busy sniffing — try again!`);
     else toast('Good dog! Back on the leash 🦮');
   }
+  // the leash lives on each dog's card now (on walks, once dogs can go off-leash)
   function refreshLeashBtn() {
     const any = dogs.some((d) => d.offLeash);
-    const want = any ? 'come' : 'unleash';
-    if ($('leashBtn').dataset.k === want) return;
-    $('leashBtn').dataset.k = want;
-    $('leashBtn').innerHTML = any ? `${IC('call', 'dIc')}<small>Come</small>` : `${IC('unleash', 'dIc')}<small>Unleash</small>`;
+    const show = place === 'park' && unlockedFeat('offleash');
+    const want = (show ? 's' : 'h') + (any ? 'come' : 'unleash');
+    document.querySelectorAll('.cardLeash').forEach((b) => {
+      if (b.dataset.k === want) return;
+      b.dataset.k = want;
+      b.classList.toggle('hidden', !show);
+      b.innerHTML = any ? `${IC('call')}Call back` : `${IC('unleash')}Unleash`;
+    });
   }
 
   // =====================================================================
@@ -5256,6 +5833,7 @@
       confetti(head);
     } else if (after > before) {
       gainXP(D.XP_MISC.trickLevel);
+      if (walkLog && place === 'park') { walkLog.ups.push(after === 1 ? `${d.name} learned ${T.name}` : `${d.name}’s ${T.name} is now ${D.TRICK_LEVELS[after]}`); recapMoment(1); }
       if (after === 1) news({ title: 'New trick learned', text: `${d.name} learned ${T.name}!`, th: thumbOf.pic(T.icon) });
       else toast(`${T.name} is now ${D.TRICK_LEVELS[after]} (Lv ${after})`);
       if (after === 5) confetti(head);
@@ -5274,33 +5852,76 @@
       setTimeout(() => toast(`🔓 ${d.name} can go off-leash on walks now!`), 1600);
     }
   }
+  // the trick path: every trick in the order they build on each other, the shape you draw for it and its level
+  let bookDog = null;
   function renderBook() {
-    const d = tm ? tm.dog : selected || dogs[0];
+    const d = bookDog && dogs.includes(bookDog) ? bookDog : tm ? tm.dog : selected || dogs[0];
     if (!d) return;
     $('bookSub').textContent = `${d.name} · Obedience ${d.obedience()} · ${state.secrets.length}/${SECRETS.length} secret tricks found`;
     const L = $('bookList');
-    L.innerHTML = '';
-    const stars = (l) => '★'.repeat(l) + '☆'.repeat(5 - l);
-    for (const [id, T] of Object.entries(ALL_TRICKS)) {
-      const lvl = d.trickLvl(id);
-      const r = document.createElement('div');
-      r.className = 'row trickRow' + (lvl ? '' : ' untrained');
-      if (T.secret && !state.secrets.includes(id)) {
-        r.innerHTML = `<div class="ic q">${IC('question')}</div><div class="txt"><b>Secret trick</b><small>Discover it yourself…</small></div>`;
-      } else if (T.music && !lvl) {
-        r.innerHTML = `<div class="ic">${TH('pic', T.icon)}</div><div class="txt"><b></b><small>Dogs who howl along to your music learn this one</small></div>`;
-        r.querySelector('b').textContent = T.name;
-      } else {
-        const needs = (T.needs || []).filter((n) => d.trickLvl(n) < 1).map((n) => ALL_TRICKS[n].name);
-        const sub = needs.length ? `Learn ${needs.join(' & ')} first` : T.secret ? T.hint : D.TRICK_LEVELS[lvl];
-        r.innerHTML = `<div class="ic">${TH('pic', T.icon)}</div><div class="txt"><b></b><small></small></div><div class="gest">${seqGlyphs(T.seq)}<span class="stars">${stars(lvl)}</span></div>`;
-        r.querySelector('b').textContent = T.name;
-        r.querySelector('small').textContent = sub;
-      }
-      L.appendChild(r);
+    const ids = Object.keys(ALL_TRICKS).filter((id) => !ALL_TRICKS[id].secret);
+    const parentOf = (id) => (ALL_TRICKS[id].needs || [])[0] || null;
+    const kids = {};
+    for (const id of ids) { const p = parentOf(id); if (p && ids.includes(p)) (kids[p] = kids[p] || []).push(id); }
+    // lay the tree out left to right: depth is the column, each leaf gets its own row
+    const pos = {};
+    let row = 0, maxDepth = 0;
+    const layout = (id, depth) => {
+      maxDepth = Math.max(maxDepth, depth);
+      const ch = kids[id] || [];
+      if (!ch.length) { pos[id] = { x: depth, y: row++ }; return; }
+      const ys = ch.map((c) => { layout(c, depth + 1); return pos[c].y; });
+      pos[id] = { x: depth, y: (ys[0] + ys[ys.length - 1]) / 2 };
+    };
+    for (const id of ids.filter((x) => !parentOf(x) || !ids.includes(parentOf(x)))) layout(id, 0);
+    const cols = maxDepth + 1, RH = 96;
+    const X = (x) => ((x + 0.5) / cols) * 100;
+    const Y = (y) => y * RH + 36;
+    const stateOf = (id) => {
+      const T = ALL_TRICKS[id], lvl = d.trickLvl(id);
+      if (lvl >= 5) return 'star';
+      if (lvl >= 1) return 'on';
+      if ((T.needs || []).every((n) => d.trickLvl(n) >= 1)) return 'open';
+      return 'lock';
+    };
+    let lines = '';
+    for (const id of ids) {
+      const p = parentOf(id);
+      if (!p || !pos[p]) continue;
+      const a = pos[p], b = pos[id], lit = d.trickLvl(id) >= 1;
+      lines += `<path d="M${X(a.x)} ${Y(a.y)} C${(X(a.x) + X(b.x)) / 2} ${Y(a.y)} ${(X(a.x) + X(b.x)) / 2} ${Y(b.y)} ${X(b.x)} ${Y(b.y)}" class="${lit ? 'lit' : ''}"/>`;
     }
+    const nodes = ids.map((id) => {
+      const T = ALL_TRICKS[id], lvl = d.trickLvl(id), st = stateOf(id);
+      const inner = st === 'lock' ? IC('lock') : T.music && !lvl ? IC('note') : seqGlyphs(T.seq);
+      const dots = st === 'lock' ? '' : `<span class="tpDots">${[1, 2, 3, 4, 5].map((k) => `<i class="${k <= lvl ? 'on' : ''}"></i>`).join('')}</span>`;
+      return `<button class="tpNode ${st}" data-trick="${id}" style="left:${X(pos[id].x)}%;top:${Y(pos[id].y) - 28}px"><span class="tpCirc">${inner}</span><b>${esc(T.name)}</b>${dots}</button>`;
+    }).join('');
+    const H = row * RH + 20;
+    // the next exam, and what to practise next
+    const B = nextBadge(d);
+    let exam = '';
+    if (B) {
+      const rows = badgeRows(d, B), ok = rows.filter((r) => r.ok).length;
+      exam = `<div class="tpCard"><div class="tpCardTop"><span class="tpMedal">${IC('star')}</span><b>${esc(B.name)}</b><em>${ok} of ${rows.length} ready</em></div><small>${esc(rows.map((r) => r.text).join(' · '))}. Pass it: ${esc(B.perk.charAt(0).toLowerCase() + B.perk.slice(1))}.</small></div>`;
+    }
+    const learnable = ids.filter((id) => stateOf(id) === 'open' && !ALL_TRICKS[id].music);
+    const weakest = ids.filter((id) => { const l = d.trickLvl(id); return l >= 1 && l < 3; }).sort((a, b) => d.trickLvl(a) - d.trickLvl(b))[0];
+    let next = '';
+    if (learnable.length) { const T = ALL_TRICKS[learnable[0]]; const opens = (kids[learnable[0]] || []).map((k) => ALL_TRICKS[k].name); next = `<div class="tpCard next"><span class="tpNextIc">${seqGlyphs(T.seq)}</span><div><b>Next: ${esc(T.name)}</b><small>${opens.length ? `Opens ${esc(opens.join(' and '))}.` : 'A new trick to teach.'} Practise it in Trick Mode.</small></div></div>`; }
+    else if (weakest) { const T = ALL_TRICKS[weakest]; next = `<div class="tpCard next"><span class="tpNextIc">${seqGlyphs(T.seq)}</span><div><b>Practise ${esc(T.name)}</b><small>It’s ${esc(D.TRICK_LEVELS[d.trickLvl(weakest)])} now. A few more goes and it’s Good.</small></div></div>`; }
+    const secrets = SECRET_IDS.map((id) => { const T = ALL_TRICKS[id], got = state.secrets.includes(id); return `<span class="tpSecret${got ? ' got' : ''}">${got ? `${seqGlyphs(T.seq)}${esc(T.name)}` : `${IC('question')}Secret`}</span>`; }).join('');
+    L.innerHTML = exam + next + `<div class="tpTree" style="height:${H}px"><svg class="tpLines" viewBox="0 0 100 ${H}" preserveAspectRatio="none">${lines}</svg>${nodes}</div>` +
+      `<div class="tpSecrets"><b>Secret tricks</b><div>${secrets}</div></div>`;
   }
-
+  $('bookList').addEventListener('click', (e) => {
+    const n = e.target.closest('[data-trick]');
+    if (!n) return;
+    const d = bookDog && dogs.includes(bookDog) ? bookDog : tm ? tm.dog : selected || dogs[0];
+    const T = ALL_TRICKS[n.dataset.trick], lvl = d ? d.trickLvl(n.dataset.trick) : 0;
+    const needs = (T.needs || []).filter((x) => d && d.trickLvl(x) < 1).map((x) => ALL_TRICKS[x].name);
+    toast(needs.length ? `${T.name}: learn ${needs.join(' & ')} first` : T.music && !lvl ? `${T.name}: dogs learn it by howling along to your music` : `${T.name}: ${D.TRICK_LEVELS[lvl]}${lvl < 5 ? ' · practise it in Trick Mode' : ''}`);
+  });
   // =====================================================================
   // Bond hearts, specialties and training exams (one dog at a time)
   // =====================================================================
@@ -5593,7 +6214,7 @@
     const t = houseTier(), cur = D.HOUSE_TIERS[t];
     const upTxt = (T) => (T.up ? ` + ${T.up} upstairs` : '');
     $('hsNow').innerHTML = `<div class="ic">${IC('home')}</div><div class="txt"><b>${esc(cur.name)}</b><small>${t ? esc(cur.perk) : 'Upgrade it to fit more rooms and make life nicer for your dogs.'} · room for ${cur.rooms} rooms${upOpen() ? upTxt(cur) : ''}</small>` +
-      (unlockedFeat('rooms') && !visit ? `<button class="soft small" data-act="rooms">${IC('crane')} Rooms, walls, door${upOpen() ? ', stairs' : ''}</button>` : '') + `</div>`;
+      (unlockedFeat('rooms') && !visit ? `<button class="soft small" data-act="rooms">${IC('crane')} Rooms, walls, door${upOpen() ? ', stairs' : ''}</button>` : '') + (!visit ? `<button class="soft small" data-act="yardOpen">${IC('sprout')} Your yard</button>` : '') + `</div>`;
     $('hsList').innerHTML = D.HOUSE_TIERS.map((T, i) => {
       if (i === 0) return '';
       const done = i <= t, next = i === t + 1;
@@ -5609,6 +6230,7 @@
   $('house').addEventListener('click', (e) => {
     if (e.target.id === 'house' || e.target.closest('[data-act="closeHouse"]')) { $('house').classList.add('hidden'); return; }
     if (e.target.closest('[data-act="upgradeHouse"]')) upgradeHouse();
+    if (e.target.closest('[data-act="yardOpen"]')) { $('house').classList.add('hidden'); openYard(); return; }
     if (e.target.closest('[data-act="rooms"]')) { $('house').classList.add('hidden'); if (place !== 'home') { toast('Head home first 🏠'); return; } enterBuildMode('move'); }
   });
 
@@ -6046,7 +6668,7 @@
   tmEl.addEventListener('pointerup', endGesture);
   tmEl.addEventListener('pointercancel', endGesture);
   $('tmExit').addEventListener('click', () => { const d = tm && tm.dog; exitTrickMode(); if (d) toast(`Good session, ${d.name}! 🎓`); });
-  $('tmBook').addEventListener('click', () => { renderBook(); $('trickBook').classList.remove('hidden'); });
+  $('tmBook').addEventListener('click', () => { bookDog = null; renderBook(); $('trickBook').classList.remove('hidden'); });
   $('trickBook').addEventListener('click', (e) => {
     if (e.target.id === 'trickBook' || e.target.closest('[data-act="closeBook"]')) $('trickBook').classList.add('hidden');
   });
@@ -6055,6 +6677,7 @@
   // Dog status bubbles (top left)
   // =====================================================================
   const levelClass = (v) => (v < CRITICAL ? 'red' : v < LOW ? 'on' : '');
+  const NEED_WORD = { hunger: 'Hungry', thirst: 'Thirsty', energy: 'Sleepy', happy: 'Bored', clean: 'Muddy' };
   const STAT_IC = { hunger: 'food', thirst: 'drop', energy: 'bolt', happy: 'heart', clean: 'bubbles' };
   const MOOD_TIP = {
     great: 'Great mood: finds collectibles more often on walks and learns tricks a little easier.',
@@ -6066,7 +6689,7 @@
     el.className = 'dogPill';
     el.innerHTML =
       '<div class="pRow">' +
-        `<img class="portrait" src="${ART.portraitURL(d.breed, d.coat)}" alt="">` +
+        `<span class="pRing"><img class="portrait" src="${ART.portraitURL(d.breed, d.coat)}" alt=""></span>` +
         '<div class="pInfo"><div class="pName"></div><div class="pStatus"></div></div>' +
         '<div class="alerts"></div>' +
       '</div>' +
@@ -6075,11 +6698,11 @@
         '<div class="chips"></div>' +
         D.STATS.map((s) => `<div class="bar ${s.k}"><span class="bic">${IC(STAT_IC[s.k])}<i class="badge">!</i></span><div class="track"><div class="fill ${s.k}"></div></div></div>`).join('') +
         '<div class="favs"></div>' +
-        `<div class="cardBtns"><button class="mini" data-dact="tricks">${IC('cap')}Tricks</button><button class="mini" data-dact="treat">${IC('treat')}Treat</button><button class="mini" data-dact="style">${IC('hat')}Style</button><button class="mini" data-dact="bath">${IC('bath')}Bath</button><button class="mini" data-dact="towel">${IC('towel')}Towel</button><button class="mini" data-dact="journal">${IC('book')}Journal</button><button class="mini" data-dact="play">${IC('ball')}Play</button></div>` +
+        `<div class="cardBtns"><button class="mini" data-dact="tricks">${IC('cap')}Tricks</button><button class="mini" data-dact="treat">${IC('treat')}Treat</button><button class="mini" data-dact="style">${IC('hat')}Style</button><button class="mini" data-dact="bath">${IC('bath')}Bath</button><button class="mini" data-dact="towel">${IC('towel')}Towel</button><button class="mini" data-dact="journal">${IC('book')}Journal</button><button class="mini" data-dact="play">${IC('ball')}Play</button><button class="mini cardLeash hidden" data-dact="leash"></button></div>` +
       '</div>';
     el.querySelector('.pName').textContent = d.name;
     d.ui = {
-      el, open: false, alertKey: null,
+      el, open: false, alertKey: null, ringKey: '', ring: el.querySelector('.pRing'),
       status: el.querySelector('.pStatus'),
       alerts: el.querySelector('.alerts'),
       chips: el.querySelector('.chips'),
@@ -6099,6 +6722,7 @@
         else if (btn.dataset.dact === 'towel') startTowel(d);
         else if (btn.dataset.dact === 'journal') openJournal(d);
         else if (btn.dataset.dact === 'play') openPlay(d);
+        else if (btn.dataset.dact === 'leash') leashButton();
         else if (btn.dataset.dact === 'tricks') { d.ui.open = false; el.classList.remove('open'); enterTrickMode(d); }
         else if (btn.dataset.dact === 'treat') { if (needRank('kitchen')) openMeals(d); }
         else if (btn.dataset.dact === 'style') { if (needRank('boutique')) openWardrobe(d); }
@@ -6109,7 +6733,7 @@
       d.ui.open = !d.ui.open;
       el.classList.toggle('open', d.ui.open);
       document.body.classList.toggle('cardOpen', dogs.some((x) => x.ui && x.ui.open));
-      if (d.ui.open) { refreshCardStatic(d); tutEvent('card'); }
+      if (d.ui.open) { refreshCardStatic(d); refreshLeashBtn(); tutEvent('card'); }
       updatePack();
     });
     $('pack').appendChild(el);
@@ -6160,7 +6784,15 @@
       const key = lows.map((s) => s.k + levelClass(d[s.k])).join(',');
       if (key !== u.alertKey) {
         u.alertKey = key;
-        u.alerts.innerHTML = lows.map((s) => `<span class="al ${s.k}" data-k="${s.k}">${IC(STAT_IC[s.k])}<i class="badge ${levelClass(d[s.k])}">!</i></span>`).join('');
+        // the most urgent need says what it is in a word, the others stay small icons
+        const worst = lows.slice().sort((a, b) => d[a.k] - d[b.k])[0];
+        u.alerts.innerHTML = lows.map((s) => `<span class="al ${s.k}" data-k="${s.k}">${IC(STAT_IC[s.k])}<i class="badge ${levelClass(d[s.k])}">!</i></span>` + (s === worst ? `<span class="alTxt" data-k="${s.k}">${NEED_WORD[s.k]}</span>` : '')).join('');
+      }
+      // the ring round the face shows how happy the dog is overall
+      if (u.ring) {
+        const m = d.mood(), v = Math.round(clamp(d.happy, 0, 100) / 5) * 5;
+        const rk = m + v;
+        if (rk !== u.ringKey) { u.ringKey = rk; u.ring.style.setProperty('--m', v); u.ring.dataset.mood = m; }
       }
       if (u.open) {
         D.STATS.forEach((s, i) => {
@@ -8319,6 +8951,7 @@
   const inboxUnread = () => (state.inbox || []).filter((x) => !x.read).length;
   function renderInboxTile() {
     const n = inboxUnread(), t = $('tileInbox');
+    updateMenuDot();
     if (!t) return;
     t.classList.toggle('hidden', !(state.inbox || []).length);
     $('inboxBadge').textContent = String(n);
@@ -8690,6 +9323,8 @@
     round3Walk();
     if (NET.ready) { liveJoin(); pushStatus(); }
     walkStartT = Date.now();
+    walkLog = { t0: Date.now(), xp0: state.xp || 0, loc, finds: [], met: [], ups: [], sniffs: 0, photo: null, photoScore: 0 };
+    if (!venueId) pickWalkGoals();
     if (sitDog) { sitDog.reset && sitDog.releaseClaim(); sitDog.root.position.set(0.9, groundAt(0.9, 17.3), 17.3); sitDog.root.rotation.y = sitDog.face = Math.PI; sitDog.setState('follow'); if (state.sitting) state.sitting.walks = (state.sitting.walks || 0) + 1; }
     placeMeetup();
     refreshLeashBtn();
@@ -8711,7 +9346,9 @@
     }[loc];
     arriveFade();
     eventOnArrive();
-    const first = intro && tip('visit:' + loc, { title: LOC().name, text: intro, th: TH('loc', loc) });
+    // the first time you come somewhere, its name and what's special about it fade in at the top
+    const first = !!intro && !visit && !title && !!state.tips && !state.tips.includes('visit:' + loc);
+    if (first) { state.tips.push('visit:' + loc); showArrival(LOC().name, intro); }
     if (!first) toast(intro || (parkLoot ? 'Walk time! Something is glinting in the grass… ✨' : W.muddy ? `Walk time! It's ${W.name.toLowerCase()} — expect muddy paws 🐾` : 'Walk time! Let your dog sniff the ✨ spots'));
     if (S.secrets && !first && SHAPE_TIPS[loc]) tip('shape:' + loc, { title: `${LOC().name} has grown`, text: SHAPE_TIPS[loc], icon: 'map' });
     if (loc === 'oldtown' && !first && (state.locWalks || {}).oldtown) tip('oldtown2', { title: 'Old Town has been rebuilt', text: 'A gate in the town wall, the market square with the town hall and its clock tower, Café Pfote’s terrace, a tram, the upper town with the church and the museum, and a promenade along the river with steps down to the quay. The courtyard and the spot under the bridge are still hidden somewhere.', icon: 'map' });
@@ -8719,7 +9356,35 @@
     if (loc === 'park' && unlockedFeat('minimap')) tip('minimap', { title: 'The mini-map', text: 'The little map in the top right shows sniff spots, shops and the way home. Tap it to make it bigger.', icon: 'map' });
   }
 
+  let arrivalTimer = 0;
+  function showArrival(name, line) {
+    const el = $('arrival');
+    $('arrTitle').textContent = name;
+    $('arrLine').textContent = plain(line || '');
+    el.classList.remove('hidden', 'out');
+    void el.offsetWidth;
+    el.classList.add('show');
+    sfx('tip');
+    clearTimeout(arrivalTimer);
+    arrivalTimer = setTimeout(hideArrival, 6500);
+  }
+  function hideArrival() {
+    const el = $('arrival');
+    if (el.classList.contains('hidden')) return;
+    clearTimeout(arrivalTimer);
+    el.classList.add('out');
+    setTimeout(() => { el.classList.add('hidden'); el.classList.remove('show', 'out'); }, 300);
+  }
+  $('arrival').addEventListener('click', hideArrival);
+
   function goHome() {
+    hideArrival();
+    // the walk recap: grab one last picture before leaving, unless a better moment was caught already
+    const log = place === 'park' && !venueId && walkLog ? walkLog : null;
+    if (log && !log.photo) { try { drawWorld(); grabSnap(log, 0.5); } catch (e) { /* no picture then */ } }
+    walkLog = null;
+    clearTimeout(goalFold);
+    renderWalkGoals();
     if (tspots.list.length) { tspots.list = []; for (const m of tspots.markers) if (m.parent) m.parent.remove(m); tspots.markers = []; tspots.anim = null; }
     if (tm) exitTrickMode();
     const wasVenue = venueId;
@@ -8777,9 +9442,128 @@
     applyEnvironment();
     updateCamera(0, true);
     arriveFade();
-    toast(!wasVenue && walkEarn > 0 ? `Great walk! You earned 🪙 ${walkEarn}` : 'Back home 🏠');
+    if (log && Date.now() - log.t0 > 40000) setTimeout(() => showRecap(log, wasAt), 1100);
+    else toast(!wasVenue && walkEarn > 0 ? `Great walk! You earned 🪙 ${walkEarn}` : 'Back home 🏠');
     save();
   }
+
+  // =====================================================================
+  // Walk goals: at the start of each walk one of your dogs picks three things it would love to do.
+  // A small card under the mini-map, folded into a chip most of the time; tap it to open or close.
+  // =====================================================================
+  const WALK_GOALS = [
+    { k: 'sniff', ev: 'sniff', n: 2, ic: 'search', t: 'Sniff out 2 good spots' },
+    { k: 'fetch', ev: 'fetch', n: 3, ic: 'ball', t: 'Play fetch 3 times' },
+    { k: 'trick', ev: 'trick', n: 2, ic: 'cap', t: 'Show off 2 tricks', ok: () => unlockedFeat('tricks') && dogs.some((d) => d.trickLvl('sit') >= 1) },
+    { k: 'meet', ev: 'meetdog', n: 1, ic: 'paw', t: 'Meet another dog', ok: () => walkers.some((w) => w.dog && !w.noDog) },
+    { k: 'wish', ev: 'wish', n: 1, ic: 'heart', t: 'Grant a wish when one comes up' },
+    { k: 'pet', ev: 'pet', n: 2, ic: 'hand', t: 'Give 2 good pets' },
+    { k: 'cross', ev: 'crosswalk', n: 1, ic: 'flag', t: 'Cross at a green light', loc: 'oldtown' },
+    { k: 'glade', ev: 'glade', n: 1, ic: 'sprout', t: 'Find a hidden glade', loc: 'forest', ok: () => state.glades.length < 3 },
+    { k: 'summit', ev: 'summit', n: 1, ic: 'flag', t: 'Reach the summit', loc: 'alpine' },
+    { k: 'sled', ev: 'sled', n: 1, ic: 'sled', t: 'Go sledding', loc: 'snowy' },
+    { k: 'crystal', ev: 'crystal', n: 1, ic: 'sparkle', t: 'Light up a crystal', loc: 'caves', ok: () => dogs.some((d) => d.trickLvl('speak') >= 1) },
+  ];
+  function pickWalkGoals() {
+    if (!walkLog || !dogs.length || !unlockedFeat('tricks') && (state.stats.walks || 0) < 2) return;
+    const avail = WALK_GOALS.filter((G) => (!G.loc || G.loc === loc) && (!G.ok || G.ok()));
+    const here = shuffle(avail.filter((G) => G.loc));
+    const rest = shuffle(avail.filter((G) => !G.loc));
+    const pickd = here.slice(0, 1).concat(rest).slice(0, 3);
+    if (pickd.length < 2) return;
+    const who = selected && dogs.includes(selected) ? selected : dogs[0];
+    walkLog.goals = { who, list: pickd.map((G) => ({ k: G.k, ev: G.ev, n: G.n, ic: G.ic, t: G.t, have: 0 })), done: false, open: true };
+    renderWalkGoals();
+    clearTimeout(goalFold);
+    goalFold = setTimeout(() => foldGoals(false), 7000);
+  }
+  let goalFold = 0;
+  function foldGoals(open) {
+    if (!walkLog || !walkLog.goals) return;
+    walkLog.goals.open = open;
+    renderWalkGoals();
+  }
+  function walkGoalEv(ev, amt) {
+    const Gs = walkLog.goals;
+    if (!Gs || Gs.done || place !== 'park') return;
+    let hit = null;
+    for (const g of Gs.list) if (g.ev === ev && g.have < g.n) { g.have = Math.min(g.n, g.have + amt); if (g.have >= g.n) hit = g; }
+    if (!hit && !Gs.list.some((g) => g.ev === ev)) return;
+    if (hit) {
+      sfx('tip');
+      if (Gs.who && Gs.who.root.visible) spawnEmoji('✅', Gs.who.headWorld(0.45), { size: 0.4 });
+      if (Gs.list.every((g) => g.have >= g.n)) {
+        Gs.done = true;
+        const d = Gs.who;
+        if (d) { d.addBond(4); d.happy = Math.min(100, d.happy + 10); d.cheer(1); confetti(d.headWorld(0.4), 5); journalAdd(d, 'goals1', '✅', 'Did everything it wanted on a walk'); }
+        addCoins(20, d ? d.root.position : null);
+        gainXP(25);
+        toast(`${d ? d.name : 'Your dog'} got to do everything it wanted! 🪙 20 and a happy dog`);
+      }
+      Gs.open = true;
+      clearTimeout(goalFold);
+      goalFold = setTimeout(() => foldGoals(false), Gs.done ? 5000 : 3500);
+    }
+    renderWalkGoals();
+  }
+  function renderWalkGoals() {
+    const el = $('walkGoals');
+    const Gs = walkLog && walkLog.goals;
+    const show = !!Gs && place === 'park' && !venueId;
+    el.classList.toggle('hidden', !show);
+    if (!show) { el.dataset.k = ''; return; }
+    const got = Gs.list.filter((g) => g.have >= g.n).length;
+    const html = `<button class="wgHead" data-act="goals"><img class="wgFace" src="${ART.portraitURL(Gs.who.breed, Gs.who.coat)}" alt=""><b>${Gs.done ? 'All done!' : `${esc(Gs.who.name)} wants to…`}</b><span class="wgCount">${got}/${Gs.list.length}</span><i class="wgChev">${IC(Gs.open ? 'up' : 'down')}</i></button>` +
+      (Gs.open ? `<div class="wgList">${Gs.list.map((g) => `<div class="wgRow${g.have >= g.n ? ' done' : ''}"><span class="wgTick">${g.have >= g.n ? IC('check') : ''}</span><span>${esc(g.t)}${g.n > 1 && g.have < g.n ? ` <em>${g.have}/${g.n}</em>` : ''}</span></div>`).join('')}${Gs.done ? '' : '<small>All three: a happy dog, bond and 🪙 20</small>'}</div>` : '');
+    if (el.dataset.k === html) return;
+    el.dataset.k = html;
+    el.innerHTML = html;
+    el.classList.toggle('open', Gs.open);
+  }
+
+  // =====================================================================
+  // The walk recap: one card when you get home, with the best moment of the walk
+  // =====================================================================
+  const recapMoment = (score) => { if (walkLog && score > walkLog.photoScore) setTimeout(() => { if (walkLog) snapWant = Math.max(snapWant, score); }, 650); };
+  function grabSnap(log, score) {
+    const src = renderer.domElement || canvas;
+    if (!src || !src.width) return;
+    const W = 360, H = 220, sw = src.width, sh = src.height;
+    const k = Math.min(sw / W, (sh * 0.62) / H);
+    const cw = W * k, ch = H * k, cx = (sw - cw) / 2, cy = sh * 0.42 - ch / 2;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.getContext('2d').drawImage(src, cx, Math.max(0, cy), cw, ch, 0, 0, W, H);
+    log.photo = c.toDataURL('image/jpeg', 0.78);
+    log.photoScore = score;
+  }
+  function recapAfterDraw() {
+    if (!snapWant || !walkLog || place !== 'park' || mode !== 'normal') return;
+    const sc = snapWant;
+    snapWant = 0;
+    if (sc > walkLog.photoScore) { try { grabSnap(walkLog, sc); } catch (e) { /* the canvas can't be read: skip */ } }
+  }
+  function showRecap(log, where) {
+    if (place !== 'home' || visit || title) return;
+    const L = D.LOCATIONS[where] || LOC();
+    const mins = Math.max(1, Math.round((Date.now() - log.t0) / 60000));
+    const xp = Math.max(0, (state.xp || 0) - log.xp0), I = rankInfo(), r = rank();
+    const met = [...new Set(log.met)];
+    const lines = [];
+    for (const f of log.finds.filter((x) => x.isNew).slice(0, 2)) lines.push([IC('book'), `<b>New in your book:</b> ${esc(f.name)}`]);
+    for (const u of log.ups.slice(0, 2)) lines.push([IC('cap'), esc(u)]);
+    if (met.length) lines.push([IC('heart'), `<b>Met</b> ${esc(G_nameList(met.slice(0, 3)))}${met.length > 3 ? ` and ${met.length - 3} more` : ''}`]);
+    const moment = log.photoScore >= 3 ? 'meeting a new friend' : log.photoScore >= 2 ? 'a great find' : log.photoScore >= 1 ? 'a trick that clicked' : 'out and about';
+    $('recapBody').innerHTML =
+      `<small class="rcWhere">${esc(L.name)} · ${mins} min</small><h2>${esc(pick(['What a walk!', 'Good walk!', 'Back home!', 'Lovely walk!']))}</h2>` +
+      (log.photo ? `<div class="rcPhoto"><img src="${log.photo}" alt=""><span>Best moment: ${esc(moment)}</span></div>` : '') +
+      `<div class="rcTiles"><div><b>${log.sniffs}</b><small>sniffed out</small></div><div><b>${met.length}</b><small>dog${met.length === 1 ? '' : 's'} met</small></div><div><b>${walkEarn > 0 ? '+' : ''}${walkEarn}</b><small>coins</small></div></div>` +
+      (lines.length ? `<div class="rcLines">${lines.map(([ic, t]) => `<div>${ic}<span>${t}</span></div>`).join('')}</div>` : '') +
+      `<div class="rcXp"><span><b>+${xp} XP</b> ${I.need ? `toward rank ${r + 1}` : ''}</span><span>${I.need ? `${I.into} / ${I.need}` : ''}</span></div><div class="track"><div class="fill" style="width:${I.need ? Math.round((I.into / I.need) * 100) : 100}%"></div></div>`;
+    $('recap').classList.remove('hidden');
+    sfx('tip');
+  }
+  $('recap').addEventListener('click', (e) => { if (e.target.id === 'recap' || e.target.closest('[data-act="closeRecap"]')) $('recap').classList.add('hidden'); });
 
   function updateSniffSpots(dt) {
     for (const s of sniffSpots) {
@@ -8822,6 +9606,7 @@
     const F = D.FINDS[id];
     if (!F) return;
     const had = state.finds[id] || 0;
+    if (walkLog && place === 'park') { walkLog.finds.push({ name: F.name, isNew: !had }); recapMoment(had ? 1.5 : 2.5); }
     state.finds[id] = had + 1;
     const at = pos ? pos.clone().add(new V3(0, 1.1, 0)) : null;
     if (had) {
@@ -8844,6 +9629,7 @@
   let finder = null;
   function walkLoot(d, spot, deep = 0) {
     finder = d;
+    if (walkLog) walkLog.sniffs++;
     d.life.finds++;
     setTimeout(() => { finder = null; }, 0);
     const pos = d.root.position;
@@ -9169,6 +9955,10 @@
     sit: ['seat', 'Sit'], skip: ['stone', 'Skip'], stars: ['star', 'Stars'], rake: ['rake', 'Rake'], shovel: ['rake', 'Shovel'],
     pickup: ['person', 'Hand over'], bed: ['sprout', 'Dig a bed'], treasure: ['map', 'Dig here'], bottle: ['search', 'Bottle'], run: ['flag', 'Run'], enter: ['flag', 'Enter'], ducks: ['wave', 'Feed ducks'],
     door: ['door', 'Door'], vexit: ['home', 'Leave'], catch: ['net', 'Catch'], museum: ['museum', 'Museum'], market: ['stall', 'Market'], fish: ['fish', 'Fish'], disc: ['disc', 'Disc dog'], favor: ['search', 'Help'], snowman: ['snowman', 'Snowman'], flakes: ['snow', 'Snowflakes'] };
+  // the chip above the bar says it in a few words
+  const CTX_LONG = { talk: 'Talk', stay: 'Ask to stay', sit: 'Sit down', skip: 'Skip stones', stars: 'Look at the stars', rake: 'Rake the leaves', shovel: 'Shovel the snow',
+    bed: 'Dig a garden bed', treasure: 'Dig here', bottle: 'Open the bottle', ducks: 'Feed the ducks', door: 'Front door', vexit: 'Leave', catch: 'Catch it', fish: 'Go fishing',
+    disc: 'Play disc dog', favor: 'Help out', snowman: 'Build a snowman', flakes: 'Catch snowflakes', sled: 'Go sledding', ferris: 'Ride the wheel', museum: 'Visit the museum', market: 'Go to the market' };
   let ctxKind = null;
   function setCtx(k) {
     if (k === ctxKind) return;
@@ -9176,7 +9966,7 @@
     for (const id of ['ctxBtn', 'ctxHome']) {
       const b = $(id);
       b.classList.toggle('hidden', !k);
-      if (k) b.innerHTML = `${IC(CTX[k][0], 'dIc')}<small>${CTX[k][1]}</small>`;
+      if (k) b.innerHTML = `${IC(CTX[k][0], 'dIc')}<small>${CTX_LONG[k] || CTX[k][1]}</small>`;
     }
     placeToast();
   }
@@ -10110,7 +10900,30 @@
       D, ART, THREE,
       get state() { return state; }, get place() { return place; }, get loc() { return loc; }, get venueId() { return venueId; }, get clock() { return clockNow; },
       get dogs() { return allDogs(); }, get sitter() { return sitDog || parkedSit; }, get sitting() { return state.sitting; }, get selected() { return selected; },
-      toast, news, tip, sfx, haptic, save, esc, plain, IC, TH, thumbOf, starsHTML, pick, rand, clamp, shuffle, hashStr, newId, weekKey, rank, unlockedFeat, needRank,
+      toast, news, tip, sfx, haptic,
+      // the first time you come into a place: its name at the top instead of a tip card
+      // for the world map: neighbours with a chapter waiting (and where, if they asked to meet somewhere), and the next new place
+      storyList: () => {
+        if (!unlockedFeat('stories')) return [];
+        const out = [];
+        const M = meetupLive();
+        for (const N of D.NEIGHBORS) {
+          const S = D.STORIES[N.owner];
+          if (!S || !storyReady(N.owner)) continue;
+          const st = storyOf(N.owner), C = storyChapter(N.owner) || (!st ? S[0] : null);
+          if (!C) continue;
+          const at = C.task.kind === 'at' ? C.task.loc : M && M.owner === N.owner ? M.loc : null;
+          out.push({ owner: N.owner, dog: N.dog.name, ch: (st ? st.ch : 0) + 1, line: taskLine(N.owner, C), loc: at && locUnlocked(at) ? at : null });
+        }
+        return out.sort((a, b) => (b.loc ? 1 : 0) - (a.loc ? 1 : 0));
+      },
+      nextPlaceText: () => {
+        const nx = Object.keys(D.LOCATIONS).find((id) => !locUnlocked(id) && locNext(id));
+        if (!nx) return '';
+        const open = reqsOf(nx).filter((U) => U.kind !== 'portal' && (() => { const [a, b] = reqProgress(U); return a < b; })());
+        return open.length ? reqText(open[0]) + (reqProgress(open[0])[1] > 1 ? ` (${Math.floor(reqProgress(open[0])[0])}/${reqProgress(open[0])[1]})` : '') : '';
+      },
+      arrive: (id, name, line) => { if (visit || title || !state.tips || state.tips.includes(id)) return false; state.tips.push(id); showArrival(name, line); return true; }, save, esc, plain, IC, TH, thumbOf, starsHTML, pick, rand, clamp, shuffle, hashStr, newId, weekKey, rank, unlockedFeat, needRank,
       locUnlocked, locNext, reqsOf, reqProgress, reqText, starsOf, starProgress, canVisitNow, locNote, nameList,
       earn, gainXP, progress, journalAdd, nfill, nfriend, addNFriend, knownNeighbors, youName, wearThumb, lookKey, applyPlayerLook, getOutfit, grantToy, applyCustom,
       updateHud() { updateHud(); },
@@ -10142,7 +10955,7 @@
   // =====================================================================
   // Daily challenges (3 a day, new ones at Berlin midnight)
   // =====================================================================
-  const hasItem = (t) => state.furniture.some((f) => f.type === t) || (state.inventory[t] || 0) > 0;
+  const hasItem = (t) => state.furniture.some((f) => f.type === t) || (state.inventory[t] || 0) > 0 || yardCount(t) > 0;
   function challengeFrom(C, rr) {
     const need = C.needs || '';
     const places = Object.keys(D.LOCATIONS).filter(locUnlocked);
@@ -10152,7 +10965,7 @@
     if (need.startsWith('feat:') && !unlockedFeat(need.slice(5))) return null;
     if (need === 'music' && !hasItem('piano') && !hasItem('guitar')) return null;
     if (need === 'beds' && !(state.beds || []).some((b) => b.seed)) return null;
-    if (need === 'agilityok' && !(unlockedFeat('agility') && (locUnlocked('grounds') || state.furniture.filter((f) => D.ITEMS[f.type].agility).length >= 3))) return null;
+    if (need === 'agilityok' && !(unlockedFeat('agility') && (locUnlocked('grounds') || homeCourse().list.length >= 3))) return null;
     if (need === 'mailbox' && !(unlockedFeat('letters') && hasItem('mailbox'))) return null;
     if (need === 'oven' && !(unlockedFeat('baking') && hasItem('oven'))) return null;
     if (need === 'rod' && !(unlockedFeat('fishing') && hasGadget('rod') && locUnlocked('beach'))) return null;
@@ -10199,6 +11012,7 @@
   }
   function progress(ev, amt = 1) {
     if (visit) return;
+    if (walkLog && walkLog.goals) walkGoalEv(ev, amt);
     calProgress(ev, amt);
     weekStat(ev, amt);
     if (CRITTER_EV[ev] && place === 'park') spotCritter(CRITTER_EV[ev], null);
@@ -10240,7 +11054,26 @@
     const b = $('dailyBadge');
     b.textContent = left;
     b.classList.toggle('hidden', !left);
-    document.querySelectorAll('.menuBtn .dot').forEach((d) => d.classList.toggle('hidden', !left));
+    updateMenuDot();
+  }
+  // the Menu button: a number for unread news, or a plain dot while challenges are left
+  function updateMenuDot() {
+    const n = (state.inbox || []).filter((x) => !x.read).length;
+    const left = state.daily && unlockedFeat('daily') ? state.daily.items.filter((c) => !c.done).length : 0;
+    document.querySelectorAll('.menuBtn .dot').forEach((d) => {
+      d.classList.toggle('hidden', !n && !left);
+      d.classList.toggle('num', n > 0);
+      d.textContent = n > 0 ? String(Math.min(n, 99)) : '';
+    });
+  }
+  // the speech bubble sits next to the dog that says it
+  function placeSpeech() {
+    const sp = $('speech');
+    const pill = dogs.find((d) => d.ui && d.ui.el.offsetParent !== null);
+    if (!pill) { sp.style.top = ''; return; }
+    const r = pill.ui.el.getBoundingClientRect();
+    sp.style.top = Math.round(r.top) + 'px';
+    sp.style.left = Math.round(r.right + 10) + 'px';
   }
   function openDaily() {
     ensureDaily();
@@ -10434,6 +11267,12 @@
       tx = (e.x0 + e.x1) / 2;
       tz = (e.z0 + e.z1) / 2;
       dist = 5.5 + Math.max(e.x1 - e.x0, e.z1 - e.z0) * 0.8;
+    } else if (place === 'home' && mode === 'decorate' && decoTab === 'yard' && yardB) {
+      // the whole yard in view, nudged up the screen so the bar doesn't cover the front fence
+      const sz = Math.max(yardB.x1 - yardB.x0, yardB.z1 - yardB.z0), hl = Math.hypot(camOffsetDir.x, camOffsetDir.z) || 1;
+      tx = (yardB.x0 + yardB.x1) / 2 + (camOffsetDir.x / hl) * sz * 0.14;
+      tz = (yardB.z0 + yardB.z1) / 2 + (camOffsetDir.z / hl) * sz * 0.16;
+      dist = 4 + sz * 1.35;
     } else if (mode === 'trick' && tm) {
       const dp = tm.dog.root.position;
       tx = (p.x + dp.x) / 2;
@@ -10481,7 +11320,7 @@
   // the joystick stays out of the way: faint from the start, nearly gone after a moment of steady walking
   let joyAng = null, joyFadeT = null;
   const joyWake = () => { joyBase.classList.remove('fade'); clearTimeout(joyFadeT); joyFadeT = setTimeout(() => joyBase.classList.add('fade'), 1100); };
-  const MODALS = ['weather', 'creator', 'hub', 'shop', 'start', 'bag', 'confirm', 'litter', 'settings', 'trickBook', 'bath', 'kitchen', 'meals', 'wardrobe', 'comfort', 'giftModal', 'map', 'daily', 'album', 'photoPreview', 'ranks', 'dogSheet', 'house', 'people', 'bathFull', 'journal', 'away', 'inbox', 'playSheet', 'bedSheet', 'courseSheet', 'tourney', 'paint', 'mail', 'tmapSheet', 'nameAsk', 'bake', 'stall', 'museum', 'critters', 'gazette', 'friends', 'mpPlayer'];
+  const MODALS = ['weather', 'creator', 'hub', 'shop', 'start', 'bag', 'confirm', 'litter', 'settings', 'trickBook', 'bath', 'kitchen', 'meals', 'wardrobe', 'comfort', 'giftModal', 'map', 'daily', 'album', 'photoPreview', 'ranks', 'dogSheet', 'house', 'people', 'bathFull', 'journal', 'away', 'inbox', 'playSheet', 'bedSheet', 'courseSheet', 'tourney', 'paint', 'mail', 'tmapSheet', 'nameAsk', 'bake', 'stall', 'museum', 'critters', 'gazette', 'friends', 'mpPlayer', 'recap'];
   // sheets: a soft sound when they open and close; tips step aside while one is open
   // ----- going back: a menu opened from another menu returns there when you close it -----
   const NAV = { parent: {}, lastClose: null, userClose: null, backing: false };
@@ -10579,6 +11418,11 @@
     }
     if (!primary || e.pointerId !== primary.id || pinch) return;
     if (primary.pet) { petMove(primary.pet, e); return; }
+    // drawing the yard course: the finger goes from obstacle to obstacle
+    if (mode === 'decorate' && decoTab === 'yard' && yardSub === 'course') {
+      if (Math.hypot(e.clientX - primary.sx, e.clientY - primary.sy) > 10) { if (!primary.dragging) { primary.dragging = true; yardDraft = []; yardDraw(primary.sx, primary.sy); } yardDraw(e.clientX, e.clientY); }
+      return;
+    }
     const dx = e.clientX - primary.sx, dy = e.clientY - primary.sy;
     if (!primary.dragging && Math.hypot(dx, dy) > 12) {
       primary.dragging = true;
@@ -10785,20 +11629,61 @@
     refreshUI();
   }
   function exitDecorate() {
+    yardCommit();
+    yardSub = 'place';
     mode = 'normal';
     buildInnerWalls(true);
+    buildYardViz();
     refreshUI();
     save();
     reactToFurniture();
+  }
+  // straight into the yard (Menu → Home, or the course sheet)
+  function openYard(sub) {
+    if (place !== 'home' || visit) { toast('Head home first 🏠'); return; }
+    MODALS.forEach((id) => $(id).classList.add('hidden'));
+    decoTab = 'yard';
+    if (mode !== 'decorate') enterDecorate(); else renderInv();
+    if (sub) setYardSub(sub);
   }
   function renderInv() {
     const list = $('invList');
     list.innerHTML = '';
     document.querySelectorAll('#decoBar .decoTab').forEach((b) => b.classList.toggle('sel', b.dataset.tab === decoTab));
-    $('decoFloorBtn').classList.toggle('hidden', !hasUpstairs());
+    const Y = decoTab === 'yard', course = Y && yardSub === 'course';
+    $('decoFloorBtn').classList.toggle('hidden', !hasUpstairs() || Y);
     $('decoFloorLbl').textContent = editFloor ? 'Downstairs' : 'Upstairs';
-    $('rotBtn').classList.toggle('hidden', decoTab !== 'furn');
-    $('decoHelp').textContent = decoTab === 'furn' ? 'Tap a floor tile to place · Tap an item to pick it up' : 'Pick a wallpaper or floor, then tap a room to apply it';
+    $('rotBtn').classList.toggle('hidden', !(decoTab === 'furn' || (Y && !course)));
+    $('yardCourseBtn').classList.toggle('hidden', !Y);
+    $('yardCourseBtn').innerHTML = `${IC(course ? 'sprout' : 'flag')}<small>${course ? 'Place' : 'Course'}</small>`;
+    $('yardGrowBtn').classList.toggle('hidden', !Y || course || yard().size >= 3);
+    $('yardClearBtn').classList.toggle('hidden', !course);
+    $('yardRunBtn').classList.toggle('hidden', !course);
+    $('decoShopBtn').classList.toggle('hidden', course);
+    $('decoHelp').textContent = course ? 'Tap the obstacles in running order, or draw a line through them with your finger'
+      : Y ? 'Tap the lawn to place · Tap a thing to pick it up'
+      : decoTab === 'furn' ? 'Tap a floor tile to place · Tap an item to pick it up' : 'Pick a wallpaper or floor, then tap a room to apply it';
+    if (course) {
+      const { done, rest } = yardOrderList();
+      $('yardRunBtn').disabled = done.length + rest.length < 3;
+      list.innerHTML = (done.length ? done.map((it, n) => `<div class="cStep"><b>${n + 1}</b>${thumbOf.item(it.type)}<small>${esc(D.OBSTACLES[D.ITEMS[it.type].agility].name)}</small></div>`).join('<i class="cArrow"></i>') : '<div class="empty">Tap the obstacle your dog should take first.</div>') +
+        (done.length && rest.length ? `<div class="cLeft">${rest.length} more after these</div>` : '');
+      return;
+    }
+    if (Y) {
+      $('rotLabel').textContent = rotNames[placeRot];
+      const types = Object.keys(D.ITEMS).filter((t) => state.inventory[t] > 0 && yardOK(t));
+      if (selectedInv && !yardOK(selectedInv)) selectedInv = types[0] || null;
+      if (!types.length) { list.innerHTML = '<div class="empty">Nothing for the yard yet. Garden things, a dog house and agility obstacles from the Shop go out here.</div>'; return; }
+      for (const t of types) {
+        const b = document.createElement('button');
+        b.className = 'inv' + (t === selectedInv ? ' sel' : '');
+        b.innerHTML = `${thumbOf.item(t)}<small>${esc(D.ITEMS[t].name)}</small><b>×${state.inventory[t]}</b>`;
+        b.addEventListener('click', () => { selectedInv = t; renderInv(); });
+        list.appendChild(b);
+      }
+      return;
+    }
     if (decoTab === 'style') {
       for (const kind of ['wall', 'floor']) {
         const defs = kind === 'wall' ? D.WALLS : D.FLOORS;
@@ -10829,6 +11714,7 @@
     }
   }
   function decorateTap(gp) {
+    if (decoTab === 'yard') { yardTap(gp); return; }
     const i = Math.floor(gp.x), j = Math.floor(gp.z);
     if (!isHomeTile(i, j)) return;
     if (decoTab === 'style') {
@@ -11489,7 +12375,7 @@
         cur.note = 'New specials every Monday: things from shops in other places, and sometimes something rare.';
         for (const [kind, key, p0] of sp) {
           if (kind === 'item') {
-            const it = D.ITEMS[key], have = (state.inventory[key] || 0) + state.furniture.filter((f) => f.type === key).length;
+            const it = D.ITEMS[key], have = (state.inventory[key] || 0) + state.furniture.filter((f) => f.type === key).length + yardCount(key);
             card(thumbOf.item(key), it.name, have ? `You have ${have} · rare` : 'Rare · hardly ever for sale', p0, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; seeRare(key); toast(`${it.name} added. Place it in Decorate`); done(); });
           } else if (kind === 'acc') {
             const A = D.ACCESSORIES[key], owned = state.accessories.includes(key);
@@ -11512,7 +12398,7 @@
       section('stock', V.name);
       for (const [kind, key, p0] of V.stock) {
         if (kind === 'item') {
-          const it = D.ITEMS[key], have = (state.inventory[key] || 0) + state.furniture.filter((f) => f.type === key).length;
+          const it = D.ITEMS[key], have = (state.inventory[key] || 0) + state.furniture.filter((f) => f.type === key).length + yardCount(key);
           card(thumbOf.item(key), it.name, have ? `You have ${have}` : 'For your home', p0 || it.price, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; selectedInv = key; toast(`${it.name} added. Place it in Decorate`); done(); }, { feat: it.agility ? 'agility' : null });
         } else if (kind === 'meal') {
           const R = D.RECIPES[key], have = state.meals.filter((m) => m.id === key).length;
@@ -11633,7 +12519,7 @@
         if (locked) cur.note = `Unlocks with gardens: a home with ${D.GARDEN_UNLOCK_SECTIONS} rooms.`;
         for (const [t, it] of Object.entries(D.ITEMS)) {
           if (it.cat !== cat || it.price == null) continue;
-          const owned = (state.inventory[t] || 0) + state.furniture.filter((f) => f.type === t).length;
+          const owned = (state.inventory[t] || 0) + state.furniture.filter((f) => f.type === t).length + yardCount(t);
           const kind = locked ? 'Needs gardens' : it.use === 'bath' ? 'Tap it for bath time' : it.use === 'cook' ? 'Tap it to cook' : it.use === 'gift' ? 'Pack gifts for visitors' : it.auto ? 'Refills itself' : it.role === 'bed' ? (it.regen ? 'Dogs rest extra fast' : 'Dogs nap on it') : it.role === 'food' ? 'Fill it with Bowls' : it.role === 'water' ? 'Fill it with Bowls' : it.use ? 'Tap it to use' : it.lounge ? 'Couch Potatoes love it' : it.garden ? 'For gardens' : it.solid ? 'Decoration' : 'Dogs can walk on it';
           const use = it.use;
           const feat = use === 'bath' ? 'bath' : use === 'cook' ? 'kitchen' : use === 'bake' ? 'baking' : use === 'gift' ? 'gifts' : use === 'paint' ? 'painting' : use === 'mail' ? 'letters' : it.agility ? 'agility' : (t === 'terrarium' || t === 'insecthotel') ? 'catching' : null;
@@ -12171,7 +13057,9 @@
     $('decoBar').classList.toggle('hidden', mode !== 'decorate');
     document.body.classList.toggle('decorating', mode === 'decorate' || mode === 'build');
     $('buildBar').classList.toggle('hidden', mode !== 'build');
-    gridGroup.visible = mode === 'decorate';
+    gridGroup.visible = mode === 'decorate' && decoTab !== 'yard';
+    yardRoot.visible = mode !== 'build';
+    if ((place === 'home' && mode === 'decorate' && decoTab === 'yard' && !visit) !== yardViz.visible) buildYardViz();
     candGroup.visible = mode === 'build';
     if (mode !== 'normal' || place === 'park') hideHint();
     placeToast();
@@ -12302,6 +13190,8 @@
     else if (act === 'critters') { $('bag').classList.add('hidden'); openCritters(); }
     else if (act === 'friends') { $('hub').classList.add('hidden'); openFriends(); }
     else if (act === 'locinfo') locChipInfo();
+    else if (act === 'trickPath') { bookDog = sheetDog || selected || dogs[0]; renderBook(); $('trickBook').classList.remove('hidden'); }
+    else if (act === 'goals') { clearTimeout(goalFold); foldGoals(!(walkLog && walkLog.goals && walkLog.goals.open)); }
     else if (act === 'turn') turnView();
     else if (act === 'home') goHome();
     else if (act === 'decorate') enterDecorate();
@@ -12319,7 +13209,20 @@
     else if (act === 'comfort') openComfort();
     else if (act === 'leaveVisit') leaveVisit();
     else if (act === 'leash') leashButton();
-    else if (act === 'tab') { if (b.dataset.tab === 'style' && !needRank('styles')) return; decoTab = b.dataset.tab; renderInv(); }
+    else if (act === 'tab') {
+      if (b.dataset.tab === 'style' && !needRank('styles')) return;
+      const was = decoTab;
+      decoTab = b.dataset.tab;
+      if (was === 'yard' && decoTab !== 'yard') { yardCommit(); yardSub = 'place'; }
+      if (decoTab === 'yard' && editFloor) { editFloor = 0; buildInnerWalls(true); }
+      buildYardViz(); refreshUI(); renderInv();
+      if (decoTab === 'yard') tip('yard', { title: 'Your yard', text: 'This is the land around your home. Put garden things and agility obstacles on the lawn, expand it, and tap Course to set the order your dog runs them in.', icon: 'sprout' });
+    }
+    else if (act === 'yardCourse') setYardSub(yardSub === 'course' ? 'place' : 'course');
+    else if (act === 'yardGrow') growYard();
+    else if (act === 'yardClear') { yardDraft = []; buildYardViz(); renderInv(); }
+    else if (act === 'yardRun') { yardCommit(); const C = yardCourse(); if (C.list.length >= 3) startAgility(C); }
+    else if (act === 'yard') openYard();
     else if (act === 'clock') {
       const W = curWeather();
       openWeather();
@@ -12546,6 +13449,11 @@
     for (const k of Object.keys(st.inventory)) if (!D.ITEMS[k]) delete st.inventory[k];
     if (!Array.isArray(st.furniture)) st.furniture = [];
     st.furniture = st.furniture.filter((f) => f && D.ITEMS[f.type]);
+    // the yard (added later: older saves just get an empty lawn)
+    if (!st.plot || typeof st.plot !== 'object') st.plot = { size: 1, items: [], order: [] };
+    st.plot.size = clamp(Math.round(+st.plot.size) || 1, 1, 3);
+    st.plot.items = Array.isArray(st.plot.items) ? st.plot.items.filter((it) => it && D.ITEMS[it.type] && Number.isFinite(it.i) && Number.isFinite(it.j)) : [];
+    st.plot.order = Array.isArray(st.plot.order) ? st.plot.order.filter((k) => typeof k === 'string') : [];
     if (!Array.isArray(st.chunks) || !st.chunks.length) st.chunks = [[0, 0]];
     if (!Array.isArray(st.toys)) st.toys = [];
     st.toys = st.toys.filter((t) => D.TOYS[t]);
@@ -12764,26 +13672,32 @@
     if (!$('away').classList.contains('hidden')) return;
     if (performance.now() - tipIdleAt > 6000) tipStreak = 0;
     if (tipStreak >= 2) {
-      const n = tipQ.length;
-      while (tipQ.length) inboxAdd(tipQ.shift());
-      // the summary waits for a message that's still being read
-      const wait = Math.max(0, 2600 - (performance.now() - toastAt));
-      setTimeout(() => toast(`${n} more in Menu → What’s new`), wait);
+      // the rest waits quietly in Menu → What's new: the number on the Menu button says how many
+      while (tipQ.length) { const o = tipQ.shift(); inboxAdd(Object.assign({}, o, { read: false })); }
+      updateMenuDot();
       save();
       return;
     }
     tipStreak++;
     tipNow = tipQ.shift();
     const o = tipNow;
+    // one message at a time, said by one of your dogs in a speech bubble next to their face
     const el = document.createElement('div');
-    el.className = 'tipCard glass' + (o.news ? ' news' : '');
-    el.innerHTML = `<div class="tipPic">${o.th || IC(o.icon || 'sparkle')}</div><div class="tipTxt"><b></b><span></span></div>${o.news ? '' : '<button class="tipOk">Got it</button>'}`;
+    el.className = 'tipCard speechCard glass' + (o.news ? ' news' : '');
+    el.innerHTML = `<div class="tipPic">${o.th || IC(o.icon || 'sparkle')}</div><div class="tipTxt"><b></b><span></span>${o.news ? '' : '<div class="speechBtns"><button class="tipOk">Got it</button><button class="tipLater">Later</button></div>'}</div>`;
     el.querySelector('.tipTxt b').textContent = plain(o.title || '');
     el.querySelector('.tipTxt span').textContent = plain(o.text || '');
     el.querySelector('.tipTxt span').classList.toggle('hidden', !o.text);
     $('tips').dataset.raw = `${o.title || ''} ${o.text || ''}`;
-    el.addEventListener('click', () => closeTip());
-    $('tips').appendChild(el);
+    el.addEventListener('click', (e) => {
+      // a long message shows its first lines; tap the text to read the rest
+      const sp = el.querySelector('.tipTxt span');
+      if (!e.target.closest('button') && !el.classList.contains('full') && sp && sp.scrollHeight > sp.clientHeight + 2) { el.classList.add('full'); clearTimeout(tipTimer); tipTimer = setTimeout(closeTip, 20000); return; }
+      if (e.target.closest('.tipLater')) inboxAdd(Object.assign({}, o, { read: false }));
+      closeTip();
+    });
+    $('speech').appendChild(el);
+    placeSpeech();
     placeToast();
     hideHint();
     sfx(o.news ? 'find' : 'tip');
@@ -12792,7 +13706,7 @@
   }
   function closeTip() {
     clearTimeout(tipTimer);
-    const el = $('tips').querySelector('.tipCard:not(.tutCard)');
+    const el = $('speech').querySelector('.tipCard:not(.out)');
     if (el) { el.classList.add('out'); setTimeout(() => { el.remove(); placeToast(); }, 260); }
     tipNow = null;
     tipIdleAt = performance.now();
@@ -12900,7 +13814,7 @@
     if (curWeather().muddy && !home) tip('rain', { title: 'Rainy walks', text: 'Rain makes walks muddy. A raincoat from the shop keeps the worst off.', icon: 'rain' });
     if (state.daily) tip('daily', { title: 'Daily challenges', text: 'Three new challenges every day, in Menu → Challenges. Finish all three for a bonus.', icon: 'list' });
     if (comfort.paws >= 2) tip('comfort', { title: 'Home comfort', text: 'More furniture, combos and decorated rooms make your home cozier, and cozy homes keep dogs happy.', icon: 'comfort' });
-    if (unlockedFeat('offleash') && dogs.some((d) => d.trickLvl('come') >= CONFIG.OFFLEASH_COME_LEVEL)) tip('offleash', { title: 'Off the leash', text: 'Your dog knows Come well enough to run free on walks. Tap Unleash, and Come to call them back.', icon: 'unleash' });
+    if (unlockedFeat('offleash') && dogs.some((d) => d.trickLvl('come') >= CONFIG.OFFLEASH_COME_LEVEL)) tip('offleash', { title: 'Off the leash', text: 'Your dog knows Come well enough to run free on walks. Tap a dog on a walk and choose Unleash on its card, and Call back to bring them back.', icon: 'unleash' });
   }
 
   // =====================================================================
@@ -14269,6 +15183,7 @@
     if (dogs.length && state.tutorial === 'done' && !state.nameAsked && !youName() && (!/[?&]debug\b/.test(location.search) || /[?&]askname\b/.test(location.search))) setTimeout(() => { if (!modalOpen()) askName(); else state.nameAsked = false; }, 4500);
     if (dogs.length && state.tutorial === 'done') setTimeout(() => tip('pastimesNew', { title: 'New things to do together', text: 'Tap a dog’s bubble, then Play: hide and seek, brushing and letting your dog lead. You can also sit on sofas and benches, play the piano, rake leaves, skip stones and look at the stars.', icon: 'ball' }), 3000);
     if (VEN && dogs.length && state.tutorial === 'done') setTimeout(() => tip('worldmapNew', { title: 'The world map', text: 'Tap Go out to open the world map. Round badges are walks, little signboards are places just for you, like the café upstairs or the mall. Tap a place to see its stars, tap it again to choose who comes along, or go on your own.', icon: 'map' }), 5200);
+    if (dogs.length && state.tutorial === 'done') setTimeout(() => tip('yardNew', { title: 'Your home has a yard now', text: 'There’s a lawn, a fence and a street round your home. Decorate it, make it bigger, and build an agility park out there: Decorate → Yard. Tap Course to set the running order.', icon: 'sprout' }), 3200);
     if (notes.has('v13') && !notes.has('v12')) setTimeout(() => tip('seasonNew', { title: 'Something new every week and month', text: 'New: vendors have specials every week, each month hides four new things to find, collection sets give prizes, and there’s a critter guide. See Menu → Collectibles.', icon: 'book' }), 1200);
     if (notes.has('v12') && !notes.has('v11')) setTimeout(() => tip('houseNew', { title: 'Neighbors and your home', text: 'New: neighbors have stories to tell (Menu → Neighbors), your home can grow into a dream estate (Menu → Home), vendors have weekly specials, and your book has sets, monthly finds and a critter guide.', icon: 'home' }), 1200);
     if (notes.has('v11') && !notes.has('v10')) setTimeout(() => tip('bondNew', { title: 'Hearts, badges and specialties', text: 'New: each dog has bond hearts, exam badges and a specialty (tap the hearts in a dog’s bubble). Neighbors have stories to tell, and your home can be upgraded too: see the Menu.', icon: 'heart' }), 1200);
@@ -16259,7 +17174,15 @@
   const agi = () => (state.agility = Object.assign({ best: {}, cls: 0, wins: [0, 0, 0], entered: -1, runs: 0, trophies: [] }, state.agility || {}));
   const ROT_ANG = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
   // your course at home: every obstacle you placed, in the order you set
+  // the yard's course: the obstacles on the lawn, in the order you tapped or drew
+  function yardCourse() {
+    const { done, rest } = yardOrderList();
+    const list = done.concat(rest).map((f) => [D.ITEMS[f.type].agility, f.i + 0.5, f.j + 0.5, ROT_ANG[f.rot || 0], f]);
+    const key = 'yard:' + list.map((o) => o[0] + o[1] + o[2] + o[3].toFixed(1)).join('|');
+    return { id: key, name: 'Your yard course', list, par: Math.round(list.reduce((s, o) => s + D.OBSTACLES[o[0]].t + 2.2, 2)), home: true, yard: true };
+  }
   function homeCourse() {
+    if (!visit) { const Y = yardCourse(); if (Y.list.length >= 3) return Y; }
     const F = state.furniture.filter((f) => D.ITEMS[f.type] && D.ITEMS[f.type].agility);
     const order = (state.agility && state.agility.order) || [];
     F.sort((a, b) => { const ia = order.indexOf(a.i + ',' + a.j), ib = order.indexOf(b.i + ',' + b.j); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || state.furniture.indexOf(a) - state.furniture.indexOf(b); });
@@ -16288,6 +17211,15 @@
     // the way round: in front of each obstacle, through it, and out the other side
     const legs = [];
     let start = course.start ? new V3(course.start[0], 0, course.start[1]) : null;
+    if (!start && course.yard) {
+      const [, x, z, r] = course.list[0];
+      const free = (p) => isYardTile(Math.floor(p.x), Math.floor(p.z)) && !yardItemAt(Math.floor(p.x), Math.floor(p.z));
+      for (const [k, sd] of [[2.2, 0], [1.4, 0], [2.2, 1], [2.2, -1], [-2.2, 0]]) {
+        const p = new V3(x - Math.sin(r) * k + Math.cos(r) * sd, 0, z - Math.cos(r) * k - Math.sin(r) * sd);
+        if (free(p)) { start = p; break; }
+      }
+      if (!start) start = new V3(x - Math.sin(r) * 1.2, 0, z - Math.cos(r) * 1.2);
+    }
     if (!start) { const [, x, z, r] = course.list[0]; start = new V3(x - Math.sin(r) * 2.2, 0, z - Math.cos(r) * 2.2); if (isSolid(start.x, start.z)) start = d.root.position.clone(); }
     for (const [kind, x, z, r] of course.list) {
       const len = kind === 'weave' || kind === 'tunnel' ? 0.75 : 0.6;
@@ -16303,7 +17235,12 @@
     d.doAct('none', (dt) => agilityStep(d, dt), 'Running agility 🏁');
     player.face = Math.atan2(start.x - pp.x, start.z - pp.z);
     camFocus = { dog: d, t: 999 };
-    fun.end = () => { camFocus = null; $('funMeter').classList.remove('cue'); };
+    fun.end = () => {
+      camFocus = null; $('funMeter').classList.remove('cue');
+      // back in from the yard: the dog trots in through the front door
+      if (course.yard && place === 'home') { d.root.position.copy(entryNear(0)); d.root.position.y = 0; }
+    };
+    if (course.yard) { mode === 'decorate' && exitDecorate(); toast(`${d.name} runs out to the yard 🌳`); }
     tip('agility', { title: 'Agility', text: 'As your dog runs up to each obstacle, a marker fills the bar. Tap Go! when it’s in the green: that tells your dog exactly when to take it. Too early or too late and it may knock a bar or run past.', icon: 'flag' });
   }
   function agilityTap() {
@@ -16320,7 +17257,7 @@
     if (!F || F.kind !== 'agility' || F.dog !== d) return false;
     const A = d.act, pos = d.root.position;
     if (F.phase === 'toStart') {
-      if (d.stepTo(F.start.x, F.start.z, 3, dt) < 0.3 || (F.t += dt) > 8) {
+      if (F.course.yard || d.stepTo(F.start.x, F.start.z, 3, dt) < 0.3 || (F.t += dt) > 8) {
         pos.set(F.start.x, groundAt(F.start.x, F.start.z), F.start.z);
         F.phase = 'count'; F.t = 0;
         const L0 = F.legs[0]; d.faceTo(L0.a); A.pose = 'sit';
@@ -16475,17 +17412,19 @@
     const C = homeCourse(), G = agi();
     const best = G.best[C.id];
     $('courseList').innerHTML = C.list.length ? C.list.map((o, i) => `<div class="row"><div class="ic"><b>${i + 1}</b></div><div class="txt"><b>${D.OBSTACLES[o[0]].icon} ${esc(D.OBSTACLES[o[0]].name)}</b></div><button class="soft small" data-mv="${i}" data-d="-1" ${i ? '' : 'disabled'}>↑</button><button class="soft small" data-mv="${i}" data-d="1" ${i < C.list.length - 1 ? '' : 'disabled'}>↓</button></div>`).join('') +
-      `<p class="sub">Your dog runs them in this order. ${best ? `Best time on this course: ${best.t} s (${esc(best.dog)}).` : 'No best time yet.'} Rotate an obstacle in Decorate to change which way the dog goes through it.</p>`
-      : '<p class="sub">No obstacles yet. Buy some in the Shop (Agility) and place them at home, in a room or a garden.</p>';
+      `<p class="sub">${C.yard ? 'This course is out in your yard. ' : ''}Your dog runs them in this order. ${best ? `Best time on this course: ${best.t} s (${esc(best.dog)}).` : 'No best time yet.'} Rotate an obstacle in Decorate to change which way the dog goes through it.</p>`
+      : '<p class="sub">No obstacles yet. Buy some in the Shop (Agility) and place them on the lawn in your yard, or at home in a room or a garden.</p>';
+    if (!visit && yardOrderList().ag.length >= 2) $('courseList').insertAdjacentHTML('beforeend', `<button class="soft small yardDraw" data-yarddraw="1">${IC('brush')} Draw the order in your yard</button>`);
     $('courseRun').disabled = C.list.length < 3;
   }
   $('courseList').addEventListener('click', (e) => {
+    if (e.target.closest('[data-yarddraw]')) { $('courseSheet').classList.add('hidden'); openYard('course'); return; }
     const b = e.target.closest('[data-mv]');
     if (!b) return;
     const C = homeCourse(), i = +b.dataset.mv, j = i + +b.dataset.d;
     const keys = C.list.map((o) => o[4].i + ',' + o[4].j);
     [keys[i], keys[j]] = [keys[j], keys[i]];
-    agi().order = keys;
+    if (C.yard) yard().order = keys; else agi().order = keys;
     renderCourse();
     save();
   });
@@ -19799,6 +20738,7 @@
       get state() { return state; }, get place() { return place; }, get parkLoot() { return parkLoot; }, get weather() { return weatherId; },
       dogs, player, ball, grantToy, save, migrate, walkers, ALL_TRICKS,
       get tm() { return tm; }, get mode() { return mode; },
+      get walkLog() { return walkLog; }, showRecap, renderBook, set bookDog(v) { bookDog = v; }, walkGoalEv,
       get title() { return !!title; }, leaveTitle, startTitle, startTutorial, get tut() { return tut; }, tip, news, ensureEvent, eventOn, get prefs() { return prefs; },
       enterPhoto, exitPhoto, takePhoto, openCreator, applyPlayerLook, forecast, openWeather, get clock() { return clockNow; }, weatherAt, reqsOf, reqProgress, locReady, openToyPicker, pickToy, get lostDog() { return lostDog; }, spawnLostDog, updateMinimap, get B3() { return B3; },
       pushToken, startEncounter, friendship, neighborGift, enterTrickMode, exitTrickMode,
@@ -19824,7 +20764,7 @@
       layerH, groundAtY, onTopLevel, get actx() { return actx; },
       rebuildFurniture, get beds() { return state.beds; }, digBed, growBeds, openBed, harvestBed, waterBed, renderBeds, bedSpot, homeCourse, groundsCourse, startAgility, agilityTap, enterTourney, tourneyToday, get agi() { return agi(); },
       spawnDucks, feedDucks, get ducks() { return ducks; }, nearDucks, startPainting, paintAt, finishPainting, get paint() { return paint; }, openMail, mailTick, receive, sendLetter, get mail() { return mail(); },
-      spawnBottle, get bottle() { return bottle; }, pickBottle, makeMap, openTreasureMap, digTreasure, acceptSitting, sittingTick, finishSitting, get sitDog() { return sitDog; }, askName, youName, personal, hobbyCtx, openCourse, ringAt,
+      spawnBottle, get bottle() { return bottle; }, pickBottle, makeMap, openTreasureMap, digTreasure, acceptSitting, sittingTick, finishSitting, get sitDog() { return sitDog; }, askName, youName, personal, hobbyCtx, openCourse, ringAt, openYard, buildYard, setYardSub, seasonize, get scenes() { return scenes; }, get clockNow() { return clockNow; }, yardCourse, yardTap, get yardB() { return yardB; }, set clockMonth(m) { clockNow.month = m; },
       get fun() { return fun; }, endFun, sitDown, homeSeat, nearestSeat, seatFrame, startSeek, startHide, hideFound, hideGiveUp, seekFound, startBrush, brushStroke, shakeOff, get playerWet() { return playerWet; },
       startRake, pileJump, spawnPatches, get patches() { return patches; }, pileKind, startSkip, skipThrow, waterNear, startGaze, gazeTap, canGaze, clearSky, startMusic, playKey, musicStyle, learnSing,
       startLead, leadStop, openPlay, funCtx, coverAt, hideSpot, get gazeK() { return gazeK; }, renderClutter, computeComfort, dogShape, setCtx, BASIC_TRICKS,
