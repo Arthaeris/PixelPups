@@ -59,6 +59,15 @@
       <button data-act="menu" class="menuBtn" aria-label="Menu"><i data-i="menu" class="dIc"></i><small>Menu</small><i class="dot hidden"></i></button>
     </nav>
 
+    <div id="tryBar" class="panel glass hidden">
+      <div class="tryHead"><div class="tryTxt"><b id="tryName">Item</b><small id="tryHelp">Tap the floor or the lawn to move it</small></div><span class="tryPrice" id="tryPrice"></span></div>
+      <div class="decoBtns">
+        <button data-act="tryTurn"><i data-i="rotate"></i><small>Turn</small></button>
+        <button data-act="tryCancel"><i data-i="x"></i><small>Not now</small></button>
+        <button data-act="tryBuy" id="tryBuy" class="ok tryBuy"><i data-i="check"></i><small>Buy and place</small></button>
+      </div>
+    </div>
+
     <div id="decoBar" class="panel glass hidden">
       <div class="tabs">
         <button class="decoTab sel" data-act="tab" data-tab="furn">Furniture</button>
@@ -193,7 +202,7 @@
 
   <div id="hub" class="modal hidden">
     <div class="sheet">
-      <div class="sheetHead"><h2 id="hubTitle">Menu</h2><button class="x" data-act="closeHub" aria-label="Close"><i data-i="x"></i></button></div>
+      <div class="sheetHead"><h2 id="hubTitle">Menu</h2><button class="hdBtn" data-act="inbox" id="hubBell" aria-label="What’s new"><i data-i="sparkle"></i><i class="badge hidden" id="inboxBadge">0</i></button><button class="hdBtn" data-act="settings" aria-label="Settings"><i data-i="gear"></i></button><button class="x" data-act="closeHub" aria-label="Close"><i data-i="x"></i></button></div>
       <div class="sheetBody">
         <div class="hubStats">
           <div class="stat"><i data-i="coin"></i><b id="coinCount">0</b></div>
@@ -205,30 +214,16 @@
         <button class="eventRow hidden" id="eventRow" data-act="event"><span id="eventIc"></span><span class="evTxt"><b id="eventTitle"></b><small id="eventText"></small></span></button>
         <div class="hubGroup g-home"><span class="hubLabel">Home</span>
           <div class="hubGrid">
-            <button class="tile" data-act="decorate" id="tileDecorate"><span class="tIc"><i data-i="brush"></i></span><b>Decorate</b><small>Furniture</small></button>
+            <button class="tile" data-act="decorate" id="tileDecorate"><span class="tIc"><i data-i="brush"></i></span><b>Decorate</b><small>Rooms &amp; yard</small></button>
             <button class="tile" data-act="house"><span class="tIc"><i data-i="home"></i></span><b>Home</b><small id="tileHouseSub">Upgrade</small></button>
             <button class="tile" data-act="shop"><span class="tIc"><i data-i="shop"></i></span><b>Shop</b><small>Buy things</small></button>
           </div>
         </div>
         <div class="hubGroup g-pack"><span class="hubLabel">Your pack</span>
           <div class="hubGrid">
-            <button class="tile" data-act="bag"><span class="tIc"><i data-i="bag"></i></span><b>Toy bag</b><small id="tileBagSub">Toys</small></button>
-            <button class="tile" data-act="album"><span class="tIc"><i data-i="book"></i></span><b>Collectibles</b><small id="tileAlbumSub">Sticker book</small></button>
-            <button class="tile" data-act="daily"><span class="tIc"><i data-i="list"></i></span><b>Challenges</b><small id="tileDailySub">Today</small><i class="badge hidden" id="dailyBadge">3</i></button>
-          </div>
-        </div>
-        <div class="hubGroup g-people"><span class="hubLabel">People</span>
-          <div class="hubGrid">
-            <button class="tile" data-act="people"><span class="tIc"><i data-i="wave"></i></span><b>Neighbors</b><small id="tilePeopleSub">Stories</small></button>
-            <button class="tile" data-act="friends"><span class="tIc"><i data-i="person"></i></span><b>Friends</b><small>Online</small><i class="badge hidden" id="friendBadge">0</i></button>
-            <button class="tile hidden" data-act="inbox" id="tileInbox"><span class="tIc"><i data-i="sparkle"></i></span><b>What’s new</b><small>All events</small><i class="badge" id="inboxBadge">0</i></button>
-          </div>
-        </div>
-        <div class="hubGroup g-you"><span class="hubLabel">You</span>
-          <div class="hubGrid">
-            <button class="tile" data-act="me"><span class="tIc"><i data-i="person"></i></span><b>You</b><small>Your look</small></button>
-            <button class="tile" data-act="photo"><span class="tIc"><i data-i="camera"></i></span><b>Photo</b><small>Snap one</small></button>
-            <button class="tile" data-act="settings"><span class="tIc"><i data-i="gear"></i></span><b>Settings</b><small>Sound &amp; more</small></button>
+            <button class="tile" data-act="album"><span class="tIc"><i data-i="book"></i></span><b>Collection</b><small id="tileAlbumSub">Stickers &amp; more</small></button>
+            <button class="tile" data-act="peopleAll"><span class="tIc"><i data-i="wave"></i></span><b>People</b><small id="tilePeopleSub">Neighbors &amp; friends</small><i class="badge hidden" id="friendBadge">0</i></button>
+            <button class="tile" data-act="me"><span class="tIc"><i data-i="person"></i></span><b>You</b><small>Look &amp; photos</small></button>
           </div>
         </div>
       </div>
@@ -260,6 +255,7 @@
         <div id="crTabs" class="headRow segs"><button class="seg sel" data-tab="now">What now?</button><button class="seg" data-tab="look">Look</button><button class="seg" data-tab="clothes">Clothes</button></div>
       </div>
       <div class="sheetBody">
+        <div class="jumpRow hidden" id="crJump"><button class="soft small" data-act="jumpPhoto"><i data-i="camera"></i> Photo mode</button></div>
         <div id="crNow" class="hidden"></div>
         <div class="crPreview"><img id="crImg" alt="Your character"></div>
         <div id="crLook"></div>
@@ -368,6 +364,8 @@
     <div class="sheet">
       <div class="sheetHead"><h2 id="dsName">Dog</h2><button class="x" data-act="closeDogSheet" aria-label="Close"><i data-i="x"></i></button></div>
       <div class="sheetBody">
+        <div class="scrapHead"><div class="section"><i data-i="book"></i>Scrapbook</div><button class="soft small" data-act="scrapAll">See all</button></div>
+        <div id="dsScrap"></div>
         <div class="section"><i data-i="heart"></i>Bond</div>
         <div id="dsBond"></div>
         <button class="tpOpen" data-act="trickPath"><i data-i="cap"></i><span><b>Trick path</b><small>Every trick, what it opens, and what to practise next</small></span><i data-i="right"></i></button>
@@ -539,8 +537,9 @@
 
   <div id="people" class="modal hidden">
     <div class="sheet">
-      <div class="sheetHead"><h2>Neighbors</h2><button class="x" data-act="closePeople" aria-label="Close"><i data-i="x"></i></button></div>
+      <div class="sheetHead"><h2>People</h2><button class="x" data-act="closePeople" aria-label="Close"><i data-i="x"></i></button></div>
       <div class="sheetBody">
+        <div class="jumpRow"><button class="soft small" data-act="jumpFriends"><i data-i="person"></i> Friends online</button></div>
         <p class="sub" id="ppSub"></p>
         <div id="ppList"></div>
       </div>
@@ -577,8 +576,9 @@
 
   <div id="album" class="modal hidden">
     <div class="sheet">
-      <div class="sheetHead"><h2>Collectibles</h2><button class="x" data-act="closeAlbum" aria-label="Close"><i data-i="x"></i></button><div id="albumTabs" class="headRow"></div></div>
+      <div class="sheetHead"><h2>Collection</h2><button class="x" data-act="closeAlbum" aria-label="Close"><i data-i="x"></i></button><div id="albumTabs" class="headRow"></div></div>
       <div class="sheetBody">
+        <div class="jumpRow" id="albumJump"></div>
         <p class="sub" id="albumSub"></p>
         <p class="sub albumHead" id="albumHead"></p>
         <div id="albumGrid" class="wardGrid"></div>
@@ -672,6 +672,9 @@
         <div id="gfxBox"><div class="section"><i data-i="sparkle"></i>Graphics</div>
         <div class="segs gfxSegs" id="optGfx"><button class="seg" data-gfx="auto">Automatic</button><button class="seg" data-gfx="2">Full</button><button class="seg" data-gfx="1">Balanced</button><button class="seg" data-gfx="0">Light</button></div>
         <p class="sub small" id="gfxInfo">Shadows and outlines. Automatic turns them down if your phone needs it.</p></div>
+        <div class="section"><i data-i="camera"></i>Walk camera</div>
+        <div class="segs" id="optCam"><button class="seg" data-cam="classic">Classic</button><button class="seg" data-cam="close">Close-up</button></div>
+        <p class="sub small" id="camInfo">How close the camera follows you on walks.</p>
         <div class="section"><i data-i="hand"></i>Comfort</div>
         <label class="toggle"><span>Little buzzes</span><input type="checkbox" id="optHaptics"><i></i></label>
         <p class="sub small">A short buzz when you throw, catch, pet and find things, on phones that can do it.</p>

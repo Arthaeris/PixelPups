@@ -288,6 +288,10 @@
   // Renderer, scene, camera, lights
   // =====================================================================
   const canvas = $('game');
+  // the close-up walk camera's soft edges sit just above the game view, under everything else
+  const softEdge = document.createElement('div');
+  softEdge.id = 'softEdge';
+  canvas.after(softEdge);
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -929,6 +933,7 @@
   }
   // stepping from one tile to the next (sideways or diagonal): does a wall stand in the way?
   function wallBlocks(i, j, ni, nj) {
+    if (outerBlocks(i, j, ni, nj)) return true;
     const W = home().walls;
     if (!W) return false;
     const cx = Math.floor(i / CHUNK), cz = Math.floor(j / CHUNK), ncx = Math.floor(ni / CHUNK), ncz = Math.floor(nj / CHUNK);
@@ -1029,6 +1034,7 @@
       if (look.raw) renderer.render(world, camera); else post.render(world, camera);
     } else renderer.render(world, camera);
     if (snapWant) recapAfterDraw();
+    if (scrapWant && performance.now() > scrapWant.at) scrapAfterDraw();
     if (on) shiftBack();
   }
   function withShift(fn) {
@@ -1337,6 +1343,7 @@
   let doorHinge = null;
   const shadeHex = (hex, k) => '#' + [1, 3, 5].map((i) => Math.round(clamp(parseInt(hex.slice(i, i + 2), 16) * k, 0, 255)).toString(16).padStart(2, '0')).join('');
   function updateDoor(dt) {
+    yardTick(dt);
     if (!doorHinge || place !== 'home') return;
     const open = nearDoor(player.root.position) || dogs.some((d) => nearDoor(d.root.position));
     doorHinge.rotation.y = lerp(doorHinge.rotation.y, open ? -1.2 : 0, damp(0.002, dt));
@@ -1477,8 +1484,11 @@
     const L = YARD_LOOK[seasonOf(clockNow.month)] || YARD_LOOK.summer, winter = L === YARD_LOOK.winter;
     const R = ART.mulberry32(7 + B.x0 * 13 + B.z0 * 7 + (B.x1 - B.x0) * 31);
     const pick = (a) => a[Math.floor(R() * a.length) % a.length];
-    const base = [], deco = [];
+    const base = [], deco = [], lamps = [];
+    const houses = (yardHouses = []);
     const W = B.x1 - B.x0, Hh = B.z1 - B.z0;
+    let porch = null;
+    yardGate = null;
     // the land all around, then the mown lawn in stripes
     base.push([(B.x0 + B.x1) / 2, -0.12, (B.z0 + B.z1) / 2, W + 70, 0.1, Hh + 70, L.wild]);
     for (let x = B.x0; x < B.x1; x++) base.push([x + 0.5, -0.06, (B.z0 + B.z1) / 2, 1, 0.1, Hh, L.lawn[(x - B.x0) & 1]]);
@@ -1489,10 +1499,12 @@
       const g = doorGeo(Dr), [ox, oz] = g.out;
       side = Dr.side;
       gateA = g.along === 'x' ? g.ex - B.x0 : g.ez - B.z0;
+      porch = [g.ex + ox * 0.35, g.ez + oz * 0.35];
       for (let k = 1; k < 30; k++) {
         const i = g.i + ox * k, j = g.j + oz * k;
         if (!inYard(i, j) || hasChunk(Math.floor(i / C), Math.floor(j / C))) break;
         yardPath.add(i + ',' + j);
+        yardGate = new V3(i + 0.5 + ox * 0.2, 0, j + 0.5 + oz * 0.2);
         base.push([i + 0.5, -0.005, j + 0.5, 1, 0.02, 1, winter ? '#dfe4e8' : '#e2d6bf']);
         const s = 0.62 + R() * 0.1, jx = (R() - 0.5) * 0.12, jz = (R() - 0.5) * 0.12;
         deco.push([i + 0.5 + jx, 0.02, j + 0.5 + jz, s, 0.05, s, R() < 0.5 ? '#cdbfa6' : '#d8cbb2']);
@@ -1546,15 +1558,22 @@
       put(mid, 6.6, -0.02, len, 0.06, 1.2, winter ? '#e9eef2' : '#d9d4cc', base);
       // the path continues across the verge, and a mailbox stands by the gate
       put(gateA, 0.3, -0.01, 1, 0.04, 0.6, winter ? '#dfe4e8' : '#e2d6bf', base);
-      put(gateA + 1.5, 0.45, 0.42, 0.08, 0.84, 0.08, '#7a5a3b');
-      put(gateA + 1.5, 0.45, 0.92, 0.26, 0.22, 0.42, '#3b6fd1');
-      put(gateA + 1.65, 0.45, 1.02, 0.03, 0.22, 0.06, '#e8453c');
+      // the mailbox stands just inside the fence, by the gate (it holds your letters)
+      {
+        const [mx, mz] = E.at(gateA + 1.5, -0.5), mi = Math.floor(mx), mj = Math.floor(mz);
+        yardMail = null;
+        if (inYard(mi, mj) && !hasChunk(Math.floor(mi / C), Math.floor(mj / C)) && !yardPath.has(mi + ',' + mj) && !yardItemAt(mi, mj)) {
+          yardMail = { i: mi, j: mj };
+          deco.push([mi + 0.5, 0.42, mj + 0.5, 0.08, 0.84, 0.08, '#7a5a3b'], [mi + 0.5, 0.92, mj + 0.5, 0.42, 0.22, 0.26, '#3b6fd1'], [mi + 0.72, 1.02, mj + 0.5, 0.03, 0.22, 0.06, '#e8453c']);
+        }
+      }
       // street lamps
-      for (let a = gateA - 8; a < E.len + 10; a += 8) if (a > -8) { put(a, 0.95, 0.9, 0.08, 1.8, 0.08, '#3a3f4a'); put(a, 0.95, 1.86, 0.24, 0.16, 0.24, '#ffe9a8'); }
+      for (let a = gateA - 8; a < E.len + 10; a += 8) if (a > -8) { put(a, 0.95, 0.9, 0.08, 1.8, 0.08, '#3a3f4a'); put(a, 0.95, 1.86, 0.24, 0.16, 0.24, '#ffe9a8'); lamps.push(E.at(a, 0.95)); }
       // the neighbors: little houses with a hedge in front
       const WALLS = ['#f3d9b1', '#cfe3f0', '#f2c4c4', '#d9ead3', '#e8d8f0', '#f6e7a8'], ROOFS = ['#c0554a', '#4f6d8f', '#6c8f4f', '#8a5a7a', '#b0703a'];
       for (let a = gateA - 15 + R() * 3; a < E.len + 14; a += 7.5 + R() * 1.5) {
         const hw = 2.3 + R() * 0.5, hd = 1.6 + R() * 0.3, hh = 2.0 + R() * 0.4, v = 7.9 + hd, wc = pick(WALLS), rc = pick(ROOFS);
+        { const [cx0, cz0] = E.at(a, v), [fx, fz] = E.at(a, v - hd - 0.8), ext = E.ax ? [hw + 0.3, hd + 1.2] : [hd + 1.2, hw + 0.3]; houses.push({ x: cx0, z: cz0, y: hh + 2.0, fx, fz, rx: ext[0], rz: ext[1], d: Math.abs(a - gateA) }); }
         put(a, v, hh / 2, hw * 2, hh, hd * 2, wc);
         for (let s = 0; s < 4; s++) put(a, v, hh + 0.18 + s * 0.3, hw * 2 + 0.3 - s * 0.95, 0.3, hd * 2 + 0.3 - s * 0.7, winter ? (s === 3 ? '#ffffff' : '#f0f4f8') : rc);
         put(a, v - hd - 0.01, 0.6, 0.6, 1.2, 0.06, '#8a5a3b');
@@ -1575,6 +1594,10 @@
         yardItemsG.add(g);
       }
     }
+    buildShell();
+    buildYardLights(visit ? [] : lamps, visit ? null : porch);
+    streetSig = '';
+    labelStreet();
     buildYardViz();
     yardRoot.visible = mode !== 'build';
   }
@@ -1692,6 +1715,7 @@
       return;
     }
     if (yardPath.has(i + ',' + j)) { toast('Keep the path to your door free'); return; }
+    if (yardMail && yardMail.i === i && yardMail.j === j) { toast('That’s where the mailbox stands'); return; }
     if (!selectedInv || !(state.inventory[selectedInv] > 0) || !yardOK(selectedInv)) { toast('Pick something from the bar first'); return; }
     Y.items.push({ type: selectedInv, i, j, rot: placeRot });
     state.inventory[selectedInv]--;
@@ -1747,6 +1771,250 @@
       sfx('pay');
       toast('Your yard grew! More room for everything 🌳');
     });
+  }
+  // ----- walking out into the yard -----
+  // the lawn is part of home: you and the dogs go out through the front door; the gate opens the map
+  const yardOn = () => !visit && place === 'home' && !!yardB;
+  const yardWalkTile = (i, j) => yardOn() && inYard(i, j) && !hasChunk(Math.floor(i / CHUNK), Math.floor(j / CHUNK));
+  const walkTile = (i, j) => isHomeTile(i, j) || yardWalkTile(i, j);
+  let yardGate = null, yardMail = null;
+  const yardSolidTile = (i, j) => { const it = yardItemAt(i, j); return !!(it && D.ITEMS[it.type].solid) || (!!yardMail && yardMail.i === i && yardMail.j === j); };
+  const inYardNow = (p) => yardOn() && !isUpX(p.x) && yardWalkTile(Math.floor(p.x), Math.floor(p.z));
+  function doorEdge(i, j, ni, nj) {
+    const Dr = doorSpot();
+    if (!Dr) return false;
+    const g = doorGeo(Dr), [ox, oz] = g.out;
+    return (i === g.i && j === g.j && ni === g.i + ox && nj === g.j + oz) || (ni === g.i && nj === g.j && i === g.i + ox && j === g.j + oz);
+  }
+  // the outside walls (and garden fences) between the house and the lawn: only the front door goes through
+  function outerBlocks(i, j, ni, nj) {
+    if (!yardOn()) return false;
+    const a = isHomeTile(i, j), b = isHomeTile(ni, nj);
+    if (a === b) return false;
+    if (i !== ni && j !== nj) return true;
+    return !doorEdge(i, j, ni, nj);
+  }
+  function outerSolidAt(x, z) {
+    if (!yardOn() || isUpX(x)) return false;
+    const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j, T = 0.16;
+    const edge = (a, b, c, d, along) => {
+      if (isHomeTile(a, b) === isHomeTile(c, d) || !walkTile(a, b) || !walkTile(c, d)) return false;
+      return !(doorEdge(a, b, c, d) && along > 0.14 && along < 0.86);
+    };
+    return (fx < T && edge(i - 1, j, i, j, fz)) || (fx > 1 - T && edge(i, j, i + 1, j, fz)) || (fz < T && edge(i, j - 1, i, j, fx)) || (fz > 1 - T && edge(i, j, i, j + 1, fx));
+  }
+  function randomYardPoint() {
+    if (!yardB) return null;
+    for (let k = 0; k < 30; k++) {
+      const x = rand(yardB.x0 + 0.6, yardB.x1 - 0.6), z = rand(yardB.z0 + 0.6, yardB.z1 - 0.6);
+      if (yardWalkTile(Math.floor(x), Math.floor(z)) && !isSolid(x, z)) return new V3(x, 0, z);
+    }
+    return null;
+  }
+  const wetOut = () => ['rain', 'storm', 'snow'].includes(curWeather());
+  // a dog's own idea to go outside: follow you out, nap in the dog house, sniff round the lawn, dig
+  function yardDogIdea(d) {
+    if (!yardOn() || visit || d.isPuppy() && Math.random() < 0.5) return false;
+    const pp = player.root.position, out = inYardNow(pp);
+    if (out && Math.random() < 0.55) { d.goTo(() => player.root.position, 2.6, () => { d.faceTo(player.root.position); d.idle(rand(2, 4)); }, 1.4); return true; }
+    if (Math.random() > (out ? 0.35 : wetOut() ? 0.03 : 0.1)) return false;
+    const kennel = yard().items.find((it) => it.type === 'kennel');
+    if (kennel && d.energy < 70 && Math.random() < 0.5) {
+      const f = new V3(kennel.i + 0.5 + Math.sin(ROT_ANG[kennel.rot || 0]) * 1, 0, kennel.j + 0.5 + Math.cos(ROT_ANG[kennel.rot || 0]) * 1);
+      if (!isSolid(f.x, f.z)) { d.goTo(f, 1.5, () => d.setState('lounge', rand(8, 14)), 0.3); return true; }
+    }
+    const t = randomYardPoint();
+    if (!t) return false;
+    d.goTo(t, 1.6, () => (d.flag('digs') && Math.random() < 0.4 ? d.setState('dig', 2) : d.setState('sit', rand(3, 6))), 0.3);
+    return true;
+  }
+  // ----- the house seen from outside: closed walls and a roof in your colour -----
+  const ROOF_COLS = ['#c65a4a', '#4f6d8f', '#5f8a4f', '#8a5a7a', '#b0703a', '#5b5f6b'];
+  const roofCol = () => (ROOF_COLS.includes(state.roof) ? state.roof : ROOF_COLS[0]);
+  const shellGroup = pivot(yardRoot);
+  shellGroup.visible = false;
+  function buildShell() {
+    shellGroup.clear();
+    winHalos.clear();
+    if (visit || !ART.boxBatch) return;
+    const C = CHUNK, L = [], winter = seasonOf(clockNow.month) === 'winter';
+    const wall = '#f1e2c6', trim = '#ffffff', roof = roofCol(), glass = '#9fc6e8';
+    const rooms = home().chunks.filter(([cx, cz]) => !isUpChunk(cx) && !isGardenChunk(cx, cz));
+    const isRoom = (cx, cz) => rooms.some(([x, z]) => x === cx && z === cz);
+    const Dr = doorSpot();
+    const winGlow = [];
+    for (const [cx, cz] of rooms) {
+      const x0 = cx * C, z0 = cz * C, up = hasChunk(cx + UPC, cz) && !isGardenChunk(cx + UPC, cz);
+      const top = up ? FH + 2.4 : 2.4;
+      for (const side of ['n', 's', 'w', 'e']) {
+        const [nx, nz] = SIDE_N[side];
+        if (hasChunk(cx + nx, cz + nz)) continue;
+        const along = side === 'n' || side === 's' ? 'x' : 'z';
+        const line = side === 'n' ? z0 : side === 's' ? z0 + C : side === 'w' ? x0 : x0 + C, out = side === 'n' || side === 'w' ? -1 : 1;
+        const here = Dr && Dr.cx === cx && Dr.cz === cz && Dr.side === side ? Dr.u : -1;
+        const seg = (u0, u1, y0, y1, col, th = 0.22, off = 0) => {
+          const mid = (along === 'x' ? x0 : z0) + (u0 + u1) / 2, o = line + out * (th / 2 + off);
+          if (along === 'x') L.push([mid, (y0 + y1) / 2, o, u1 - u0, y1 - y0, th, col]); else L.push([o, (y0 + y1) / 2, mid, th, y1 - y0, u1 - u0, col]);
+        };
+        // the ground floor wall (with a gap where the door is), then the floor above, a trim line between
+        if (here >= 0) { seg(-0.22, here, 0, 2.4, wall); seg(here + 1, C + 0.22, 0, 2.4, wall); seg(here, here + 1, 2.2, 2.4, wall); }
+        else seg(-0.22, C + 0.22, 0, 2.4, wall);
+        seg(-0.24, C + 0.24, 2.38, 2.52, trim, 0.26);
+        seg(-0.24, C + 0.24, 0, 0.14, '#d9c6a6', 0.26);
+        if (up) seg(-0.22, C + 0.22, 2.52, top, wall);
+        // windows, away from the door
+        for (const u of [1.2, 4.8]) {
+          if (here >= 0 && Math.abs(u - (here + 0.5)) < 1.3) continue;
+          for (const y of up ? [1.45, FH + 1.3] : [1.45]) {
+            seg(u - 0.6, u + 0.6, y - 0.48, y + 0.48, trim, 0.06, 0.2);
+            seg(u - 0.5, u + 0.5, y - 0.38, y + 0.38, glass, 0.06, 0.22);
+            const mid = (along === 'x' ? x0 : z0) + u, o = line + out * 0.42;
+            winGlow.push(along === 'x' ? [mid, y, o] : [o, y, mid]);
+          }
+        }
+      }
+      // the roof: stepped blocks, snow on top in winter, a chimney on the first room
+      for (let s = 0; s < 5; s++) {
+        const w = C + 1.0 - s * 1.3;
+        if (w <= 0.4) break;
+        L.push([x0 + C / 2, top + 0.2 + s * 0.34, z0 + C / 2, w, 0.34, w, s === 4 ? shadeHex(roof, 0.82) : roof]);
+        if (winter) L.push([x0 + C / 2, top + 0.4 + s * 0.34, z0 + C / 2, w - 0.04, 0.07, w - 0.04, '#f6f9fb']);
+      }
+      if (cx === rooms[0][0] && cz === rooms[0][1]) { L.push([x0 + C * 0.75, top + 1.1, z0 + C * 0.3, 0.7, 1.4, 0.7, '#b9a48d']); L.push([x0 + C * 0.75, top + 1.85, z0 + C * 0.3, 0.9, 0.14, 0.9, '#8b7966']); }
+    }
+    ART.boxBatch(shellGroup, L);
+    shellGroup.userData.win = winGlow;
+  }
+  // ----- lights after dark: street lamps, windows, a porch light, fireflies in summer -----
+  const yardLights = pivot(yardRoot);
+  let yardLamps = [], flies = [];
+  function buildYardLights(lamps, porch) {
+    yardLights.clear();
+    yardLamps = []; flies = [];
+    const add = (x, y, z, s, pool, col = '#ffd98a') => {
+      const h = lightHalo(col, s);
+      h.position.set(x, y, z);
+      yardLights.add(h);
+      let p = null;
+      if (pool) { p = lightPool(col); p.position.set(x, 0.05, z); p.scale.set(pool, pool, 1); yardLights.add(p); }
+      yardLamps.push({ h, p, k: Math.random() * 6 });
+    };
+    for (const [x, z] of lamps) add(x, 1.86, z, 0.9, 3.2);
+    if (porch) add(porch[0], 2.2, porch[1], 0.7, 2.2);
+    if (seasonOf(clockNow.month) === 'summer') {
+      for (let k = 0; k < 10; k++) {
+        const s = lightHalo('#e8ff9a', 0.16);
+        yardLights.add(s);
+        const t = randomYardPoint();
+        flies.push({ s, x: t ? t.x : 0, z: t ? t.z : 0, k: Math.random() * 10 });
+      }
+    }
+  }
+  // ----- your street: friends get the houses across the road, neighbors from the stories fill the rest -----
+  let yardHouses = [], streetSig = '', streetT = 0;
+  const streetLabels = pivot(yardRoot);
+  function streetPeople() {
+    const out = [];
+    let F = {};
+    try { F = (onl() && onl().friends) || {}; } catch (_) { F = {}; }
+    const fr = Object.entries(F).filter(([, f]) => f && f.name).sort((a, b) => (b[1].online ? 1 : 0) - (a[1].online ? 1 : 0) || String(a[1].name).localeCompare(b[1].name));
+    for (const [uid, f] of fr) out.push({ uid, name: f.name, online: !!f.online });
+    for (const N of D.NEIGHBORS || []) out.push({ nb: N.owner, name: N.owner });
+    return out;
+  }
+  function labelStreet() {
+    streetLabels.clear();
+    if (visit || !yardHouses.length) return;
+    const P = streetPeople(), H = yardHouses.slice().sort((a, b) => a.d - b.d);
+    H.forEach((h, k) => {
+      const who = P[k];
+      h.who = who || null;
+      if (!who) return;
+      const s = ART.textSprite(who.uid ? `${who.online ? '🟢 ' : ''}${who.name}` : `${who.name}`, who.uid ? 0.62 : 0.5);
+      s.position.set(h.x, h.y, h.z);
+      s.userData.house = h;
+      streetLabels.add(s);
+    });
+    streetSig = P.map((p) => p.name + (p.online ? '+' : '')).join('|');
+  }
+  function streetTick(dt) {
+    if ((streetT -= dt) > 0) return;
+    streetT = 5;
+    if (visit || place !== 'home') return;
+    const sig = streetPeople().map((p) => p.name + (p.online ? '+' : '')).join('|');
+    if (sig !== streetSig) labelStreet();
+  }
+  // a tap on a house across the road (or its name): visit a friend, or say whose house it is
+  function streetTap(ray, gp) {
+    if (visit || place !== 'home' || mode !== 'normal' || !yardHouses.length) return false;
+    let h = null;
+    const hit = ray.intersectObjects(streetLabels.children, false)[0];
+    if (hit) h = hit.object.userData.house;
+    if (!h && gp) h = yardHouses.find((q) => Math.abs(gp.x - q.x) < q.rx && Math.abs(gp.z - q.z) < q.rz) || null;
+    if (!h || !h.who) return false;
+    const w = h.who;
+    if (w.uid) confirmBox(`Visit ${w.name}?`, `${w.online ? `${w.name} is online right now.` : `${w.name} isn’t online, but you can look round their home.`} Leave a reaction or a letter while you’re there.`, 'Visit', true, () => visitFriend(w.uid));
+    else toast(`${w.name}’s house. Say hello on a walk: neighbors have stories to tell 👋`);
+    return true;
+  }
+  const winHalos = pivot(yardRoot);
+  const shellRay = new THREE.Raycaster(), shellTo = new V3();
+  let yardRotT = 0, yardAutoRot = false;
+  function faceYardSide(pp) {
+    const hb = extentOf(home().chunks.filter(([x]) => !isUpChunk(x))), cx = (hb.x0 + hb.x1) / 2, cz = (hb.z0 + hb.z1) / 2, dx = pp.x - cx, dz = pp.z - cz;
+    let best = viewRot(), bd = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const a = k * Math.PI / 2, ox = CAM_BASE.x * Math.cos(a) + CAM_BASE.z * Math.sin(a), oz = -CAM_BASE.x * Math.sin(a) + CAM_BASE.z * Math.cos(a);
+      const v = ox * dx + oz * dz;
+      if (v > bd) { bd = v; best = k; }
+    }
+    if (best === viewRot()) return;
+    viewAngTo += ((((best - viewRot()) % 4) + 5) % 4 - 1) * (Math.PI / 2);
+    yardAutoRot = true;
+    buildRoom();
+  }
+  function yardTick(dt) {
+    streetTick(dt);
+    const home0 = place === 'home' && !visit && mode !== 'build';
+    const pp = player.root.position;
+    const outside = home0 && (inYardNow(pp) || (mode === 'decorate' && decoTab === 'yard'));
+    // the closed house, unless it stands between the camera and you (then it opens up like indoors)
+    let showShell = outside;
+    if (showShell && mode === 'normal' && shellGroup.children.length) {
+      shellRay.ray.origin.copy(camera.position);
+      shellTo.set(pp.x, pp.y + 0.9, pp.z).sub(camera.position);
+      const dist = shellTo.length();
+      shellRay.ray.direction.copy(shellTo.normalize());
+      shellRay.far = dist;
+      shellGroup.visible = true;
+      if (shellRay.intersectObject(shellGroup, true).length) showShell = false;
+    }
+    shellGroup.visible = showShell;
+    // out on the lawn behind the house: the view swings round to your side after a moment (and back once you're in)
+    if (home0 && mode === 'normal' && inYardNow(pp) && !showShell && outside) { if ((yardRotT += dt) > 0.7) { yardRotT = 0; faceYardSide(pp); } }
+    else yardRotT = 0;
+    if (home0 && mode === 'normal' && yardAutoRot && !inYardNow(pp) && isHomeTile(Math.floor(pp.x), Math.floor(pp.z))) {
+      yardAutoRot = false;
+      const k = ((state.viewRot || 0) % 4 + 4) % 4;
+      if (k !== viewRot()) { viewAngTo += ((((k - viewRot()) % 4) + 5) % 4 - 1) * (Math.PI / 2); buildRoom(); }
+    }
+    const night = home0 ? nightLevel : 0;
+    yardLights.visible = night > 0.05;
+    if (yardLights.visible) {
+      for (const l of yardLamps) { l.h.material.opacity = 0.42 * night; if (l.p) l.p.material.opacity = 0.32 * night; }
+      for (const f of flies) {
+        f.k += dt;
+        f.s.position.set(f.x + Math.sin(f.k * 0.7) * 1.2, 0.5 + Math.sin(f.k * 1.3) * 0.35, f.z + Math.cos(f.k * 0.55) * 1.2);
+        f.s.material.opacity = night * (0.35 + 0.35 * Math.max(0, Math.sin(f.k * 2.1)));
+      }
+    }
+    // lit windows only show on the closed house
+    winHalos.visible = outside && night > 0.05;
+    if (winHalos.visible) {
+      const W = shellGroup.userData.win || [];
+      if (winHalos.children.length !== W.length) { winHalos.clear(); for (const [x, y, z] of W) { const h = lightHalo('#ffcf7a', 0.9); h.position.set(x, y, z); winHalos.add(h); } }
+      for (const h of winHalos.children) h.material.opacity = 0.38 * night;
+    }
   }
 
   const furnRT = new Map();
@@ -2228,6 +2496,11 @@
       const U = Object.values(D.RANK_UNLOCKS).find((x) => x.rank === r + 1);
       html += row('ranks', rankBadge(r), U ? `Rank ${r + 1}: ${U.name}` : `Rank ${r + 1}`, U ? U.text : 'Walks, tricks and care all earn XP', I.into, I.need, `${I.into} / ${I.need} XP`);
     } else html += row('ranks', rankBadge(r), rankTitle(r), 'Highest rank!', 1, 1, '');
+    // the season track: the next step, and how far along the whole track you are
+    if (state.track && unlockedFeat('daily') && !visit) {
+      const T = state.track, done = T.steps.filter((c) => c.done).length, nxt = T.steps.find((c) => !c.done);
+      html += row('daily', `<span class="nuTrack">${IC('list')}</span>`, nxt ? `${D.SEASON_NAMES[T.season]} track: ${nxt.text}` : `${D.SEASON_NAMES[T.season]} track finished`, nxt ? `Step ${done + 1} of ${T.steps.length} · ${trackPrize(nxt.prize || { coins: nxt.reward || 15 })}` : 'A new track comes with the next season', done, T.steps.length, `${done} / ${T.steps.length}`);
+    }
     const sp = nextStarPlace();
     if (sp) {
       const P = starProgress(sp);
@@ -2344,7 +2617,8 @@
     if (y !== undefined && onTopLevel(x, z, y)) return !S.inside(x, z);
     if (place === 'home') {
       const i = Math.floor(x), j = Math.floor(z);
-      if (!isHomeTile(i, j) || stairSolid(i, j) || wallSolidAt(x, z)) return true;
+      if (!isHomeTile(i, j)) return !yardWalkTile(i, j) || yardSolidTile(i, j) || outerSolidAt(x, z);
+      if (stairSolid(i, j) || wallSolidAt(x, z) || outerSolidAt(x, z)) return true;
       const f = furnitureAt(i, j);
       return !!(f && D.ITEMS[f.type].solid);
     }
@@ -2382,7 +2656,10 @@
     return colGrid;
   }
   function bounds() {
-    if (place === 'home') return { x0: homeBounds.x0 + 0.25, x1: homeBounds.x1 - 0.25, z0: homeBounds.z0 + 0.25, z1: homeBounds.z1 - 0.25 };
+    if (place === 'home') {
+      const B = yardOn() ? { x0: Math.min(homeBounds.x0, yardB.x0), x1: Math.max(homeBounds.x1, yardB.x1), z0: Math.min(homeBounds.z0, yardB.z0), z1: Math.max(homeBounds.z1, yardB.z1) } : homeBounds;
+      return { x0: B.x0 + 0.25, x1: B.x1 - 0.25, z0: B.z0 + 0.25, z1: B.z1 - 0.25 };
+    }
     if (S && S.bbox) return { x0: S.bbox.x0 + 0.25, x1: S.bbox.x1 - 0.25, z0: S.bbox.z0 + 0.25, z1: S.bbox.z1 - 0.25 };
     return { x0: -19.2, x1: 19.2, z0: -19.2, z1: 19.2 };
   }
@@ -2515,7 +2792,8 @@
     pos.z = clamp(pos.z, b.z0, b.z1);
   }
   function passable(i, j) {
-    if (!isHomeTile(i, j) || stairSolid(i, j)) return false;
+    if (!isHomeTile(i, j)) return yardWalkTile(i, j) && !yardSolidTile(i, j);
+    if (stairSolid(i, j)) return false;
     const f = furnitureAt(i, j);
     return !(f && D.ITEMS[f.type].solid);
   }
@@ -2554,7 +2832,7 @@
     const lvl = (x, z, y) => (two && onTopLevel(x, z, y) ? 1 : 0);
     const midOK = (si2, sj2, y) => { const x = (si2 + 1) / 2, z = (sj2 + 1) / 2, k = (si2 * 8192 + sj2) * 2 + lvl(x, z, y); let v = memoMid.get(k); if (v === undefined) { v = !isSolid(x, z, y); memoMid.set(k, v); } return v; };
     const pass = atHome ? passable : (i, j, y) => { const k = (i * 4096 + j) * 2 + lvl(i + 0.5, j + 0.5, y); let v = memo.get(k); if (v === undefined) { v = !isSolid(i + 0.5, j + 0.5, y) && (!(venueId || S.clearance) || [[0.27, 0], [-0.27, 0], [0, 0.27], [0, -0.27]].every(([a, b]) => !isSolid(i + 0.5 + a, j + 0.5 + b, y))); memo.set(k, v); } return v; };
-    const tileIn = atHome ? isHomeTile : (i, j) => !S.inside || S.inside(i + 0.5, j + 0.5);
+    const tileIn = atHome ? walkTile : (i, j) => !S.inside || S.inside(i + 0.5, j + 0.5);
     const climbOK = (i, j, ni, nj) => !terrainOn() || Math.abs(nextH(i, j, ni, nj) - cellH(i, j)) <= climb + 0.01;
     // at home the stairs link the tile in front of them with the landing upstairs
     const sc = atHome && home().stairs && hasUpstairs() ? stairCells(home().stairs) : null;
@@ -3863,6 +4141,7 @@
         const t = randomGardenPoint();
         if (t) { this.goTo(t, 2, () => this.setState('dig', 2), 0.3); return; }
       }
+      if (yardDogIdea(this)) return;
       const r = Math.random();
       if (this.flag('lounges') && this.energy < 90 && r < 0.35) {
         const spot = loungeSpot(this);
@@ -6080,6 +6359,13 @@
     const d = sheetDog;
     if (!d) return;
     $('dsName').textContent = d.name;
+    {
+      const pics = (d.journal || []).filter((e) => e.ph).slice(-4).reverse();
+      const tilt = [-2.5, 2, -1.5, 2.5];
+      $('dsScrap').innerHTML = pics.length
+        ? `<div class="scrapGrid">${pics.map((e, i) => { const c = calOf(e.gd != null ? e.gd : Math.floor(e.t / 3600000)); return `<figure class="polaroid" style="--r:${tilt[i]}deg"><img src="${e.ph}" alt=""><figcaption><b>${esc(plain(personal(e.tx)))}</b><small>${D.MONTHS[c.month]} ${c.day}</small></figcaption></figure>`; }).join('')}</div>`
+        : `<p class="sub">Photos from walks, first visits and clean agility runs collect here.</p>`;
+    }
     const h = d.hearts(), H = D.BOND.hearts;
     const into = h >= 5 ? 1 : (d.bond - H[h]) / (H[h + 1] - H[h]);
     const today = d.bondDay === clockNow.dateKey ? d.bondToday : 0;
@@ -6214,7 +6500,8 @@
     const t = houseTier(), cur = D.HOUSE_TIERS[t];
     const upTxt = (T) => (T.up ? ` + ${T.up} upstairs` : '');
     $('hsNow').innerHTML = `<div class="ic">${IC('home')}</div><div class="txt"><b>${esc(cur.name)}</b><small>${t ? esc(cur.perk) : 'Upgrade it to fit more rooms and make life nicer for your dogs.'} · room for ${cur.rooms} rooms${upOpen() ? upTxt(cur) : ''}</small>` +
-      (unlockedFeat('rooms') && !visit ? `<button class="soft small" data-act="rooms">${IC('crane')} Rooms, walls, door${upOpen() ? ', stairs' : ''}</button>` : '') + (!visit ? `<button class="soft small" data-act="yardOpen">${IC('sprout')} Your yard</button>` : '') + `</div>`;
+      (unlockedFeat('rooms') && !visit ? `<button class="soft small" data-act="rooms">${IC('crane')} Rooms, walls, door${upOpen() ? ', stairs' : ''}</button>` : '') + (!visit ? `<button class="soft small" data-act="yardOpen">${IC('sprout')} Your yard</button>` : '') + `</div>` +
+      (!visit ? `<div class="roofRow"><small>Roof</small>${ROOF_COLS.map((c) => `<button class="roofSw${c === roofCol() ? ' sel' : ''}" data-roof="${c}" style="--c:${c}" aria-label="Roof colour"></button>`).join('')}</div>` : '');
     $('hsList').innerHTML = D.HOUSE_TIERS.map((T, i) => {
       if (i === 0) return '';
       const done = i <= t, next = i === t + 1;
@@ -6231,6 +6518,8 @@
     if (e.target.id === 'house' || e.target.closest('[data-act="closeHouse"]')) { $('house').classList.add('hidden'); return; }
     if (e.target.closest('[data-act="upgradeHouse"]')) upgradeHouse();
     if (e.target.closest('[data-act="yardOpen"]')) { $('house').classList.add('hidden'); openYard(); return; }
+    const rf = e.target.closest('[data-roof]');
+    if (rf) { state.roof = rf.dataset.roof; buildShell(); renderHouse(); save(); sfx('tap'); toast('New roof colour. Step outside to see it 🏠'); return; }
     if (e.target.closest('[data-act="rooms"]')) { $('house').classList.add('hidden'); if (place !== 'home') { toast('Head home first 🏠'); return; } enterBuildMode('move'); }
   });
 
@@ -8821,6 +9110,35 @@
   // Dog journals: a scrapbook for every dog
   // =====================================================================
   // k = a key for things that only happen once (first walk, first trick...); entries keep the in-game date
+  // ----- the scrapbook: photos of walks and firsts, kept in each dog's journal (the newest few keep their picture) -----
+  const SCRAP_KEEP = 10;
+  let scrapWant = null;
+  function scrapAdd(ids, ic, tx, img) {
+    if (!img || visit) return;
+    for (const d of allDogs().filter((x) => ids.includes(x.id))) {
+      d.journal = d.journal || [];
+      d.journal.push({ t: Date.now(), gd: clockNow.gameDay, ic, tx, ph: img, sb: 1 });
+      const sb = d.journal.filter((e) => e.sb && e.ph);
+      for (const e of sb.slice(0, Math.max(0, sb.length - SCRAP_KEEP))) delete e.ph;
+    }
+  }
+  // a picture of what's on screen right now (after the frame is drawn, so the canvas can be read)
+  function snapNow(W = 360, H = 220) {
+    const src = renderer.domElement || canvas;
+    if (!src || !src.width) return null;
+    const sw = src.width, sh = src.height, k = Math.min(sw / W, (sh * 0.62) / H);
+    const cw = W * k, ch = H * k, cx = (sw - cw) / 2, cy = sh * 0.42 - ch / 2;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    c.getContext('2d').drawImage(src, cx, Math.max(0, cy), cw, ch, 0, 0, W, H);
+    return c.toDataURL('image/jpeg', 0.74);
+  }
+  function scrapAfterDraw() {
+    const w = scrapWant;
+    scrapWant = null;
+    if (!w || mode !== 'normal' || modalOpen()) return;
+    try { scrapAdd(w.dogs, w.ic, w.tx, snapNow()); } catch (_) { /* the canvas can't be read: skip */ }
+  }
   function journalAdd(d, k, ic, tx) {
     if (!d || visit) return false;
     d.journal = d.journal || [];
@@ -8950,10 +9268,8 @@
   }
   const inboxUnread = () => (state.inbox || []).filter((x) => !x.read).length;
   function renderInboxTile() {
-    const n = inboxUnread(), t = $('tileInbox');
+    const n = inboxUnread();
     updateMenuDot();
-    if (!t) return;
-    t.classList.toggle('hidden', !(state.inbox || []).length);
     $('inboxBadge').textContent = String(n);
     $('inboxBadge').classList.toggle('hidden', !n);
   }
@@ -8986,7 +9302,7 @@
     }
     const M = meetupLive();
     if (M) add(`<img class="th" src="${ART.personPortraitURL(neighborInfo(M.owner))}" alt="">`, `${M.owner} is waiting for you at ${M.spot[0]} in ${D.LOCATIONS[M.loc].name}.`, 'walk:' + M.loc, 'Go');
-    if (state.daily && unlockedFeat('daily')) { const left = state.daily.items.filter((c) => !c.done).length; if (left) add(IC('list'), `${left} of today’s challenges still to do.`, 'daily', 'See them'); }
+    if (trackLeft()) add(IC('list'), `${trackLeft()} steps left on your season track.`, 'daily', 'See them');
     if (unlockedFeat('stories')) { const w = Object.keys(D.STORIES).filter((o) => storyOf(o) && storyChapter(o) && storyReady(o)); if (w.length) add(IC('wave'), `${w[0]} has something to tell you. Look out for them on a walk.`, 'people', 'Neighbors'); }
     const next = Object.keys(D.LOCATIONS).find((id) => !locUnlocked(id) && locNext(id));
     if (next) { const open = reqsOf(next).filter((U) => { const [a, b] = reqProgress(U); return a < b; }); if (open.length) add(IC('lock'), `Next place: ${plain(reqText(open[0]))}.`, 'map', 'Map'); }
@@ -9323,7 +9639,7 @@
     round3Walk();
     if (NET.ready) { liveJoin(); pushStatus(); }
     walkStartT = Date.now();
-    walkLog = { t0: Date.now(), xp0: state.xp || 0, loc, finds: [], met: [], ups: [], sniffs: 0, photo: null, photoScore: 0 };
+    walkLog = { t0: Date.now(), xp0: state.xp || 0, loc, finds: [], met: [], ups: [], sniffs: 0, photo: null, photoScore: 0, dogs: dogs.map((d) => d.id) };
     if (!venueId) pickWalkGoals();
     if (sitDog) { sitDog.reset && sitDog.releaseClaim(); sitDog.root.position.set(0.9, groundAt(0.9, 17.3), 17.3); sitDog.root.rotation.y = sitDog.face = Math.PI; sitDog.setState('follow'); if (state.sitting) state.sitting.walks = (state.sitting.walks || 0) + 1; }
     placeMeetup();
@@ -9348,7 +9664,10 @@
     eventOnArrive();
     // the first time you come somewhere, its name and what's special about it fade in at the top
     const first = !!intro && !visit && !title && !!state.tips && !state.tips.includes('visit:' + loc);
-    if (first) { state.tips.push('visit:' + loc); showArrival(LOC().name, intro); }
+    if (first) {
+      state.tips.push('visit:' + loc); showArrival(LOC().name, intro);
+      scrapWant = { at: performance.now() + 2600, ic: '📍', tx: `First visit to ${LOC().name}`, dogs: dogs.map((d) => d.id) };
+    }
     if (!first) toast(intro || (parkLoot ? 'Walk time! Something is glinting in the grass… ✨' : W.muddy ? `Walk time! It's ${W.name.toLowerCase()} — expect muddy paws 🐾` : 'Walk time! Let your dog sniff the ✨ spots'));
     if (S.secrets && !first && SHAPE_TIPS[loc]) tip('shape:' + loc, { title: `${LOC().name} has grown`, text: SHAPE_TIPS[loc], icon: 'map' });
     if (loc === 'oldtown' && !first && (state.locWalks || {}).oldtown) tip('oldtown2', { title: 'Old Town has been rebuilt', text: 'A gate in the town wall, the market square with the town hall and its clock tower, Café Pfote’s terrace, a tram, the upper town with the church and the museum, and a promenade along the river with steps down to the quay. The courtyard and the spot under the bridge are still hidden somewhere.', icon: 'map' });
@@ -9554,6 +9873,11 @@
     for (const u of log.ups.slice(0, 2)) lines.push([IC('cap'), esc(u)]);
     if (met.length) lines.push([IC('heart'), `<b>Met</b> ${esc(G_nameList(met.slice(0, 3)))}${met.length > 3 ? ` and ${met.length - 3} more` : ''}`]);
     const moment = log.photoScore >= 3 ? 'meeting a new friend' : log.photoScore >= 2 ? 'a great find' : log.photoScore >= 1 ? 'a trick that clicked' : 'out and about';
+    if (log.photo) {
+      const nf = log.finds.find((x) => x.isNew);
+      const tx = nf ? `Found ${nf.name} in ${L.name}` : met.length ? `Met ${G_nameList(met.slice(0, 2))} in ${L.name}` : log.ups.length ? `${plain(log.ups[0])} in ${L.name}` : `A walk in ${L.name}`;
+      scrapAdd(log.dogs || dogs.map((d) => d.id), nf ? '🔎' : met.length ? '🐕' : '🐾', tx, log.photo);
+    }
     $('recapBody').innerHTML =
       `<small class="rcWhere">${esc(L.name)} · ${mins} min</small><h2>${esc(pick(['What a walk!', 'Good walk!', 'Back home!', 'Lovely walk!']))}</h2>` +
       (log.photo ? `<div class="rcPhoto"><img src="${log.photo}" alt=""><span>Best moment: ${esc(moment)}</span></div>` : '') +
@@ -9954,10 +10278,10 @@
   const CTX = { talk: ['chat', 'Talk'], stay: ['hand', 'Stay'], echo: ['echo', 'Speak'], sled: ['sled', 'Sled'], ferris: ['ferris', 'Ride'], portal: ['portal', 'Portal'], rocket: ['rocket', 'Rocket'],
     sit: ['seat', 'Sit'], skip: ['stone', 'Skip'], stars: ['star', 'Stars'], rake: ['rake', 'Rake'], shovel: ['rake', 'Shovel'],
     pickup: ['person', 'Hand over'], bed: ['sprout', 'Dig a bed'], treasure: ['map', 'Dig here'], bottle: ['search', 'Bottle'], run: ['flag', 'Run'], enter: ['flag', 'Enter'], ducks: ['wave', 'Feed ducks'],
-    door: ['door', 'Door'], vexit: ['home', 'Leave'], catch: ['net', 'Catch'], museum: ['museum', 'Museum'], market: ['stall', 'Market'], fish: ['fish', 'Fish'], disc: ['disc', 'Disc dog'], favor: ['search', 'Help'], snowman: ['snowman', 'Snowman'], flakes: ['snow', 'Snowflakes'] };
+    door: ['door', 'Door'], gate: ['map', 'Out the gate'], mailbox: ['paper', 'Letters'], vexit: ['home', 'Leave'], catch: ['net', 'Catch'], museum: ['museum', 'Museum'], market: ['stall', 'Market'], fish: ['fish', 'Fish'], disc: ['disc', 'Disc dog'], favor: ['search', 'Help'], snowman: ['snowman', 'Snowman'], flakes: ['snow', 'Snowflakes'] };
   // the chip above the bar says it in a few words
   const CTX_LONG = { talk: 'Talk', stay: 'Ask to stay', sit: 'Sit down', skip: 'Skip stones', stars: 'Look at the stars', rake: 'Rake the leaves', shovel: 'Shovel the snow',
-    bed: 'Dig a garden bed', treasure: 'Dig here', bottle: 'Open the bottle', ducks: 'Feed the ducks', door: 'Front door', vexit: 'Leave', catch: 'Catch it', fish: 'Go fishing',
+    bed: 'Dig a garden bed', treasure: 'Dig here', bottle: 'Open the bottle', ducks: 'Feed the ducks', door: 'Front door', gate: 'Out the gate', mailbox: 'Check the mailbox', vexit: 'Leave', catch: 'Catch it', fish: 'Go fishing',
     disc: 'Play disc dog', favor: 'Help out', snowman: 'Build a snowman', flakes: 'Catch snowflakes', sled: 'Go sledding', ferris: 'Ride the wheel', museum: 'Visit the museum', market: 'Go to the market' };
   let ctxKind = null;
   function setCtx(k) {
@@ -9973,7 +10297,8 @@
   function ctxAction() {
     switch (ctxKind) {
       case 'talk': startTalk(nearestWalker(player.root.position)); break;
-      case 'door': openWorldMap(); break;
+      case 'door': case 'gate': openWorldMap(); break;
+      case 'mailbox': openMail(); break;
       case 'vexit': goHome(); break;
       default: if (ctxKind && ctxKind.startsWith('v:')) { if (VEN) VEN.runAct(ctxKind.slice(2)); break; } if (ctxKind && ctxKind.startsWith('ts:')) { useTrickSpot(ctxKind.slice(3)); break; } if (!hobbyAction(ctxKind)) round3Action(ctxKind); break;
       case 'stay': askStay(); break;
@@ -10995,18 +11320,42 @@
     }
     return { id: C.id, text: text.replace('{n}', n), ev, n, got: 0, reward: C.reward, done: false };
   }
+  // =====================================================================
+  // The season track (it replaced the daily challenges): eight steps per in-game season, made of things
+  // you do anyway. Steps you don't finish carry over into the next season's track with their progress.
+  // =====================================================================
+  const TRACK_LEN = 8;
+  const trackKey = () => `${clockNow.year}-${seasonOf(clockNow.month)}`;
+  const trackLeft = () => (state.track && unlockedFeat('daily') ? state.track.steps.filter((c) => !c.done).length : 0);
+  function trackReward(k, base) {
+    if (k === 3) return { toy: true, coins: base };
+    if (k === TRACK_LEN - 1) return { rare: true, coins: 150 };
+    return { coins: base * 2 };
+  }
+  const trackPrize = (r) => r.rare ? `🪙 ${r.coins} + a rare find` : r.toy ? 'A new toy' : `🪙 ${r.coins}`;
   function ensureDaily() {
     checkAllowance();
     if (visit || !dogs.length || !unlockedFeat('daily')) { renderDailyBadge(); return; }
-    const key = clockNow.dateKey;
-    if (state.daily && state.daily.date === key) return;
+    const key = trackKey();
+    if (state.track && state.track.key === key) return;
     const rr = ART.mulberry32(hashStr(key + '|' + state.uid));
-    const pool = D.CHALLENGES.map((C) => challengeFrom(C, rr)).filter(Boolean);
-    const items = [];
-    while (items.length < 3 && pool.length) items.push(pool.splice(Math.floor(rr() * pool.length), 1)[0]);
-    const fresh = !!state.daily;
-    state.daily = { date: key, items, bonus: false };
-    if (fresh) toast('📋 New daily challenges are here!');
+    // what's still open carries over: last season's unfinished steps, and today's old challenges
+    const carry = [];
+    if (state.track) for (const c of state.track.steps) if (!c.done) carry.push(c);
+    if (state.daily && Array.isArray(state.daily.items)) for (const c of state.daily.items) if (c && !c.done && c.ev && !carry.some((x) => x.ev === c.ev)) carry.push({ id: c.id, text: c.text, ev: c.ev, n: c.n, got: c.got || 0, reward: c.reward || 15, done: false });
+    state.daily = null;
+    const pool = D.CHALLENGES.map((C) => challengeFrom(C, rr)).filter((c) => c && !carry.some((x) => x.ev === c.ev));
+    const steps = carry.slice(0, TRACK_LEN - 2);
+    while (steps.length < TRACK_LEN && pool.length) {
+      const c = pool.splice(Math.floor(rr() * pool.length), 1)[0];
+      // a season lasts a few days: bigger counts than a day's challenge
+      if (c.n > 1) { c.n = Math.ceil(c.n * 2); c.text = c.text.replace(/\d+/, String(c.n)); }
+      steps.push(c);
+    }
+    steps.forEach((c, k) => { c.prize = trackReward(k, c.reward || 15); });
+    const fresh = !!state.track;
+    state.track = { key, season: seasonOf(clockNow.month), steps, carried: Math.min(carry.length, TRACK_LEN - 2), bonus: false };
+    if (fresh) news({ title: `The ${D.SEASON_NAMES[state.track.season].toLowerCase()} track is here`, text: `Eight new steps${state.track.carried ? `, and ${state.track.carried} you hadn’t finished came along` : ''}. Menu → Next up.`, th: IC('list') });
     renderDailyBadge();
     save();
   }
@@ -11020,46 +11369,42 @@
       if (D.XP[ev]) earn(ev, amt);
       else if (ev.startsWith('walk:')) addMastery(ev.slice(5), 10);
     }
-    if (!state.daily || !unlockedFeat('daily')) return;
+    if (!state.track || !unlockedFeat('daily')) return;
     let changed = false;
-    for (const c of state.daily.items) {
+    for (const c of state.track.steps) {
       if (c.done || c.ev !== ev) continue;
       c.got = Math.min(c.n, c.got + amt);
       changed = true;
       if (c.got >= c.n) {
         c.done = true;
-        state.coins += c.reward;
+        const r = c.prize || { coins: c.reward || 15 };
+        state.coins += r.coins || 0;
+        let extra = '';
+        if (r.toy) { const t = Object.keys(D.TOYS).find((k) => !state.toys.includes(k) && !D.TOYS[k].hidden && D.TOYS[k].price); if (t) { state.toys.push(t); updateToyIcons(); extra = ` · ${D.TOYS[t].name} for your toy bag`; } else state.coins += 60; }
         state.stats.challengesDone = (state.stats.challengesDone || 0) + 1;
         gainXP(D.XP_MISC.challenge);
-        setTimeout(() => toast(`📋 Challenge done: ${c.text} · +🪙 ${c.reward}`), 700);
+        setTimeout(() => toast(`📋 Season track: ${c.text}${r.coins ? ` · +🪙 ${r.coins}` : ''}${extra}`), 700);
+        if (r.rare) setTimeout(() => findRare(null), 3200);
       }
     }
     if (!changed) return;
-    if (!state.daily.bonus && state.daily.items.every((c) => c.done)) {
-      state.daily.bonus = true;
-      state.coins += D.CHALLENGE_BONUS.coins;
+    if (!state.track.bonus && state.track.steps.every((c) => c.done)) {
+      state.track.bonus = true;
       gainXP(D.XP_MISC.allChallenges);
-      const rare = Math.random() < D.CHALLENGE_BONUS.rareChance;
-      setTimeout(() => {
-        toast(`🎉 All of today's challenges done! Bonus 🪙 ${D.CHALLENGE_BONUS.coins}`);
-        if (rare) setTimeout(() => findRare(null), 2800);
-      }, 3600);
+      setTimeout(() => news({ title: 'Season track finished!', text: 'Every step done. A new track comes with the next season.', th: IC('check') }), 4200);
     }
     updateHud();
     renderDailyBadge();
     if (!$('daily').classList.contains('hidden')) renderDaily();
+    if (!$('hub').classList.contains('hidden')) renderRankRow();
   }
   function renderDailyBadge() {
-    const left = state.daily && unlockedFeat('daily') ? state.daily.items.filter((c) => !c.done).length : 0;
-    const b = $('dailyBadge');
-    b.textContent = left;
-    b.classList.toggle('hidden', !left);
     updateMenuDot();
   }
-  // the Menu button: a number for unread news, or a plain dot while challenges are left
+  // the Menu button: a number for unread news
   function updateMenuDot() {
     const n = (state.inbox || []).filter((x) => !x.read).length;
-    const left = state.daily && unlockedFeat('daily') ? state.daily.items.filter((c) => !c.done).length : 0;
+    const left = 0;
     document.querySelectorAll('.menuBtn .dot').forEach((d) => {
       d.classList.toggle('hidden', !n && !left);
       d.classList.toggle('num', n > 0);
@@ -11081,24 +11426,24 @@
     $('daily').classList.remove('hidden');
   }
   function renderDaily() {
-    const L = $('dailyList');
+    const L = $('dailyList'), T = state.track;
     L.innerHTML = '';
-    const h = Math.max(0, 24 - clockNow.realHour);
-    $('dailySub').textContent = `New challenges in ${Math.floor(h)}h ${Math.floor((h % 1) * 60)}m. Finish all three for a bonus!`;
-    if (!state.daily || !state.daily.items.length) { L.innerHTML = '<p class="sub">Adopt a dog to get daily challenges.</p>'; return; }
-    for (const c of state.daily.items) {
+    const h2 = document.querySelector('#daily .sheetHead h2');
+    if (h2) h2.textContent = T ? `${D.SEASON_NAMES[T.season]} track` : 'Season track';
+    $('dailySub').textContent = 'Everything you already do moves you along. A new track comes with each season (every few days), and steps you haven’t finished come along to the next one.';
+    if (!T || !T.steps.length) { L.innerHTML = '<p class="sub">Adopt a dog to get a season track.</p>'; return; }
+    const now = T.steps.findIndex((c) => !c.done);
+    T.steps.forEach((c, k) => {
       const r = document.createElement('div');
-      r.className = 'row challenge' + (c.done ? ' done' : '');
-      r.innerHTML = `<div class="ic chk">${IC(c.done ? 'check' : 'list')}</div><div class="txt"><b></b><div class="track"><div class="fill happy"></div></div><small></small></div><b class="rw">🪙 ${c.reward}</b>`;
-      r.querySelector('b').textContent = c.text;
+      r.className = 'row challenge trk' + (c.done ? ' done' : k === now ? ' now' : '');
+      r.innerHTML = `<div class="ic chk">${c.done ? IC('check') : `<b>${k + 1}</b>`}</div><div class="txt"><b></b><div class="track"><div class="fill happy"></div></div><small></small></div><b class="rw"></b>`;
+      r.querySelector('.txt b').textContent = c.text;
       r.querySelector('.fill').style.width = Math.round((c.got / c.n) * 100) + '%';
-      r.querySelector('small').textContent = `${c.got}/${c.n}`;
+      r.querySelector('small').textContent = `${c.got}/${c.n}${k < T.carried ? ' · from last time' : ''}`;
+      r.querySelector('.rw').textContent = trackPrize(c.prize || { coins: c.reward || 15 });
       L.appendChild(r);
-    }
-    const bonus = document.createElement('p');
-    bonus.className = 'sub';
-    bonus.textContent = state.daily.bonus ? 'Bonus collected. See you tomorrow!' : `Bonus for all three: 🪙 ${D.CHALLENGE_BONUS.coins}, sometimes a rare item`;
-    L.appendChild(bonus);
+    });
+    if (T.bonus) { const p = document.createElement('p'); p.className = 'sub'; p.textContent = 'Track finished. See you next season!'; L.appendChild(p); }
   }
   $('daily').addEventListener('click', (e) => { if (e.target.id === 'daily' || e.target.closest('[data-act="closeDaily"]')) $('daily').classList.add('hidden'); });
 
@@ -11156,6 +11501,10 @@
   let albumPage = 'toys';
   const bookPages = () => BOOK_PAGES.filter(([id]) => (id !== 'critters' || unlockedFeat('critters')) && (id !== 'events' || unlockedFeat('calendar')));
   function openAlbum() {
+    // the collection: the sticker book, with the museum, the critter jar and the toy bag one tap away
+    $('albumJump').innerHTML = (unlockedFeat('museum') ? `<button class="soft small" data-act="jumpMuseum">${IC('museum')} Museum</button>` : '') +
+      (unlockedFeat('catching') ? `<button class="soft small" data-act="jumpCritters">${IC('net')} Critters</button>` : '') +
+      `<button class="soft small" data-act="jumpBag">${IC('bag')} Toy bag · ${state.toys.length}</button>`;
     renderAlbum();
     $('album').classList.remove('hidden');
   }
@@ -11252,6 +11601,7 @@
     fogPush = 0;
   }
   function updateCamera(dt, snap) {
+    if (photo || mode === 'trick') softEdge.classList.remove('on');
     if (photo) { photoCamera(snap ? 0 : dt); return; }
     if (mode === 'trick' && tm) {
       // ease from the game camera into the trick shot
@@ -11289,7 +11639,7 @@
       dist = 5.5 + CHUNK * 0.85;
     } else {
       tx = p.x; tz = p.z;
-      dist = 11;
+      dist = closeCam() ? 8.4 : 11;
       // up on a lookout you see further; tucked under a cliff, the camera comes in close
       if (terrainOn() && atLookout()) dist *= 1.3;
       if (roofOver) dist *= 0.82;
@@ -11308,6 +11658,7 @@
     fogPush = Math.max(0, camDist - 12);
     camera.position.set(camLook.x + camOffsetDir.x * camDist, camLook.y + camOffsetDir.y * camDist, camLook.z + camOffsetDir.z * camDist);
     camera.lookAt(camLook);
+    softEdge.classList.toggle('on', place === 'park' && closeCam() && gfxLevel() > 0 && mode === 'normal' && !camFocus);
   }
 
   // =====================================================================
@@ -11487,11 +11838,13 @@
     // upstairs taps land on the floor above: turn them into upstairs tiles
     if (hitGround && place === 'home' && vf === 1) { gp.x += UPX; gp.y = 0; }
 
+    if (tryOn) { if (hitGround) tryPlace(Math.floor(gp.x), Math.floor(gp.z)); return; }
     if (mode === 'decorate') { if (hitGround) decorateTap(gp); return; }
     if (mode === 'build') { if (hitGround) buildTap(gp); return; }
     camFocus = null;
     if (funTap()) return;
     if (place === 'park' && tapRemote(raycaster)) return;
+    if (place === 'home' && streetTap(raycaster, hitGround ? gp : null)) return;
 
     let dog = null;
     const onView = (d) => place !== 'home' || floorOfX(d.root.position.x) === vf;
@@ -11765,6 +12118,108 @@
     renderComfortChip();
     dogs.forEach((d) => d.reset());
     renderInv();
+    save();
+  }
+
+  // =====================================================================
+  // Try it before buying: a see-through preview of a shop item in your room or yard
+  // =====================================================================
+  let tryOn = null;
+  const ghostMat = new Map();
+  function tryWhere(key, i, j) {
+    const it = D.ITEMS[key];
+    if (isHomeTile(i, j)) {
+      if (isUpX(i)) return { ok: false, why: 'Try it downstairs' };
+      if (furnitureAt(i, j)) return { ok: false, why: 'Something is standing there' };
+      if (it.garden && !isGardenTile(i, j)) return { ok: false, why: `${it.name} only fits in a garden or the yard` };
+      if (state.clutter.some((c) => c.i === i && c.j === j)) return { ok: false, why: 'Tidy up that spot first' };
+      if (stairSolid(i, j) || isStairEntry(i, j)) return { ok: false, why: 'That’s where the stairs are' };
+      if (bedAt(i, j)) return { ok: false, why: 'There’s a garden bed there' };
+      if (it.solid && Math.floor(player.root.position.x) === i && Math.floor(player.root.position.z) === j) return { ok: false, why: 'You’re standing there' };
+      return { ok: true, where: 'room' };
+    }
+    if (yardWalkTile(i, j)) {
+      if (!yardOK(key)) return { ok: false, why: `${it.name} goes inside` };
+      if (yardItemAt(i, j) || yardPath.has(i + ',' + j) || (yardMail && yardMail.i === i && yardMail.j === j)) return { ok: false, why: 'That spot is taken' };
+      return { ok: true, where: 'yard' };
+    }
+    return { ok: false, why: 'Pick a spot at home' };
+  }
+  function tryGhost() {
+    const T = tryOn;
+    if (T.g) T.g.parent && T.g.parent.remove(T.g);
+    const g = ART.buildItem(T.key);
+    g.traverse((o) => {
+      if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
+      let m = ghostMat.get(o.material);
+      if (!m) { m = o.material.clone(); m.transparent = true; m.opacity = 0.6; m.depthWrite = false; ghostMat.set(o.material, m); }
+      o.material = m;
+    });
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.02, 0.96), new THREE.MeshBasicMaterial({ color: '#6b5cf6', transparent: true, opacity: 0.35, depthWrite: false }));
+    plate.position.y = 0.02;
+    g.add(plate);
+    g.userData.noSeason = true;
+    T.g = g; T.plate = plate;
+    world.add(g);
+    tryPlace(T.i, T.j);
+  }
+  function tryPlace(i, j) {
+    const T = tryOn;
+    T.i = i; T.j = j;
+    T.g.position.set(i + 0.5, 0, j + 0.5);
+    T.g.rotation.y = T.rot * Math.PI / 2;
+    const W = tryWhere(T.key, i, j);
+    T.W = W;
+    T.plate.material.color.set(W.ok ? '#6b5cf6' : '#e5484d');
+    $('tryHelp').textContent = W.ok ? (W.where === 'yard' ? 'In your yard · tap to move it' : 'Tap the floor or the lawn to move it') : W.why;
+    $('tryBuy').disabled = !W.ok || state.coins < T.price;
+  }
+  function startTry(key, price, was, onBuy) {
+    if (place !== 'home' || visit || mode !== 'normal') return false;
+    MODALS.forEach((id) => $(id).classList.add('hidden'));
+    // the first free spot near you, in front of you if possible
+    const p = player.root.position, fx = Math.round(Math.sin(player.face || 0)), fz = Math.round(Math.cos(player.face || 0));
+    let best = null;
+    for (let r = 1; r < 9 && !best; r++) for (let di = -r; di <= r && !best; di++) for (let dj = -r; dj <= r; dj++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+      const i = Math.floor(p.x) + di + fx, j = Math.floor(p.z) + dj + fz;
+      if (tryWhere(key, i, j).ok) { best = [i, j]; break; }
+    }
+    if (!best) best = [Math.floor(p.x) + fx, Math.floor(p.z) + fz];
+    tryOn = { key, price, onBuy, i: best[0], j: best[1], rot: 0 };
+    $('tryName').textContent = D.ITEMS[key].name;
+    $('tryPrice').innerHTML = `${IC('coin')}<span>${price}</span>${was ? `<s>${was}</s>` : ''}`;
+    $('tryBar').classList.remove('hidden');
+    document.body.classList.add('trying');
+    tryGhost();
+    return true;
+  }
+  function endTry() {
+    if (!tryOn) return;
+    if (tryOn.g && tryOn.g.parent) tryOn.g.parent.remove(tryOn.g);
+    tryOn = null;
+    $('tryBar').classList.add('hidden');
+    document.body.classList.remove('trying');
+  }
+  function tryBuy() {
+    const T = tryOn;
+    if (!T || !T.W || !T.W.ok || state.coins < T.price) return;
+    const { key, i, j, rot, W } = T;
+    T.onBuy(T.price);
+    if (!(state.inventory[key] > 0)) { endTry(); return; }
+    state.inventory[key]--;
+    if (W.where === 'yard') { yard().items.push({ type: key, i, j, rot }); buildYard(); }
+    else {
+      const f = { type: key, i, j, rot, filled: false };
+      state.furniture.push(f);
+      furnNew.push(f);
+      rebuildFurniture(); computeComfort(); renderComfortChip(); dogs.forEach((d) => d.reset());
+      reactToFurniture();
+    }
+    spawnEmoji('✨', new V3(i + 0.5, 0.6, j + 0.5), { size: 0.5, life: 0.9 });
+    sfx('pay');
+    toast(`${D.ITEMS[key].name} is in place. Move it any time in Decorate`);
+    endTry();
     save();
   }
 
@@ -12399,7 +12854,7 @@
       for (const [kind, key, p0] of V.stock) {
         if (kind === 'item') {
           const it = D.ITEMS[key], have = (state.inventory[key] || 0) + state.furniture.filter((f) => f.type === key).length + yardCount(key);
-          card(thumbOf.item(key), it.name, have ? `You have ${have}` : 'For your home', p0 || it.price, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; selectedInv = key; toast(`${it.name} added. Place it in Decorate`); done(); }, { feat: it.agility ? 'agility' : null });
+          card(thumbOf.item(key), it.name, have ? `You have ${have}` : 'For your home', p0 || it.price, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; selectedInv = key; if (!tryOn) toast(`${it.name} added. Place it in Decorate`); done(); }, { feat: it.agility ? 'agility' : null, item: key });
         } else if (kind === 'meal') {
           const R = D.RECIPES[key], have = state.meals.filter((m) => m.id === key).length;
           const price = tix ? R.tickets : R.price;
@@ -12447,7 +12902,7 @@
         else {
           const it = D.ITEMS[key], use = it.use;
           const feat = use === 'bath' ? 'bath' : use === 'cook' ? 'kitchen' : use === 'gift' ? 'gifts' : null;
-          card(thumbOf.item(key), it.name, 'For your home', it.price, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; selectedInv = key; toast(`${it.name} added. Place it in Decorate`); done(); }, { off: 0.25, feat, cat: it.cat });
+          card(thumbOf.item(key), it.name, 'For your home', it.price, (pr) => { pay(pr); state.inventory[key] = (state.inventory[key] || 0) + 1; selectedInv = key; if (!tryOn) toast(`${it.name} added. Place it in Decorate`); done(); }, { off: 0.25, feat, cat: it.cat, item: key });
         }
       }
       section('toys', 'Toys');
@@ -12523,7 +12978,7 @@
           const kind = locked ? 'Needs gardens' : it.use === 'bath' ? 'Tap it for bath time' : it.use === 'cook' ? 'Tap it to cook' : it.use === 'gift' ? 'Pack gifts for visitors' : it.auto ? 'Refills itself' : it.role === 'bed' ? (it.regen ? 'Dogs rest extra fast' : 'Dogs nap on it') : it.role === 'food' ? 'Fill it with Bowls' : it.role === 'water' ? 'Fill it with Bowls' : it.use ? 'Tap it to use' : it.lounge ? 'Couch Potatoes love it' : it.garden ? 'For gardens' : it.solid ? 'Decoration' : 'Dogs can walk on it';
           const use = it.use;
           const feat = use === 'bath' ? 'bath' : use === 'cook' ? 'kitchen' : use === 'bake' ? 'baking' : use === 'gift' ? 'gifts' : use === 'paint' ? 'painting' : use === 'mail' ? 'letters' : it.agility ? 'agility' : (t === 'terrarium' || t === 'insecthotel') ? 'catching' : null;
-          card(thumbOf.item(t), it.name, owned ? `You have ${owned} · ${it.agility ? 'part of your agility course' : use === 'paint' ? 'paint your dogs' : use === 'mail' ? 'write to neighbors' : kind}` : it.agility ? `Agility obstacle · ${D.OBSTACLES[it.agility].name}` : use === 'paint' ? 'Tap it to paint your dogs' : use === 'mail' ? 'Write to the neighbors' : kind, it.price, (pr) => { pay(pr); state.inventory[t] = (state.inventory[t] || 0) + 1; selectedInv = t; toast(`${it.name} added. Place it in Decorate`); done(); }, { disabled: locked, label: locked ? 'Locked' : null, count: owned, feat, off: wk('item', t) });
+          card(thumbOf.item(t), it.name, owned ? `You have ${owned} · ${it.agility ? 'part of your agility course' : use === 'paint' ? 'paint your dogs' : use === 'mail' ? 'write to neighbors' : kind}` : it.agility ? `Agility obstacle · ${D.OBSTACLES[it.agility].name}` : use === 'paint' ? 'Tap it to paint your dogs' : use === 'mail' ? 'Write to the neighbors' : kind, it.price, (pr) => { pay(pr); state.inventory[t] = (state.inventory[t] || 0) + 1; selectedInv = t; if (!tryOn) toast(`${it.name} added. Place it in Decorate`); done(); }, { disabled: locked, label: locked ? 'Locked' : null, count: owned, feat, off: wk('item', t), item: t });
         }
       }
     }
@@ -12567,8 +13022,13 @@
         else b.innerHTML = `${IC(tix ? 'ticket' : 'coin')}<span>${c.price}</span>${c.was ? `<s>${c.was}</s>` : ''}`;
         if (c.was) el.classList.add('deal');
         b.disabled = !!c.owned || !!c.disabled || c.price == null || money < c.price;
-        b.addEventListener('click', () => { if (!b.disabled && (tix ? state.tickets : state.coins) >= c.price) c.onBuy(c.price); });
+        b.addEventListener('click', (e) => { e.stopPropagation(); if (!b.disabled && (tix ? state.tickets : state.coins) >= c.price) c.onBuy(c.price); });
         el.appendChild(b);
+        if (c.item && !tix && !c.disabled && place === 'home' && !visit && mode === 'normal' && D.ITEMS[c.item] && !D.ITEMS[c.item].rare) {
+          el.classList.add('tryable');
+          el.insertAdjacentHTML('afterbegin', `<i class="tryTag">${IC('hand')} Try it</i>`);
+          el.addEventListener('click', () => startTry(c.item, c.price, c.was, c.onBuy));
+        }
         grid.appendChild(el);
       }
       L.appendChild(grid);
@@ -12827,8 +13287,21 @@
     const g = String(gfxPref());
     $('optGfx').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.gfx === g));
     const names = ['Light', 'Balanced', 'Full'];
+    showCam();
     $('gfxInfo').textContent = g === 'auto' ? `Shadows and outlines. Automatic turns them down if your phone needs it (now: ${names[gfxLevel()]}).` : ['No shadows or outlines: the smoothest on older phones.', 'Shadows a little softer and less detailed, outlines on.', 'Sharp shadows and outlines on everything.'][+g];
   }
+  // the walk camera: classic (high and wide) or close-up (nearer the dogs, softly blurred at the top and bottom)
+  const closeCam = () => prefs.walkCam === 'close';
+  function showCam() {
+    $('optCam').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.cam === (closeCam() ? 'close' : 'classic')));
+    $('camInfo').textContent = closeCam() ? 'Nearer your dogs, with soft edges like a little model world (no blur on the Light setting). Pinch to zoom out any time.' : 'High and wide, so you see more of the place.';
+  }
+  $('optCam').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cam]');
+    if (!b) return;
+    prefs.walkCam = b.dataset.cam;
+    savePrefs(); sfx('tap'); showCam();
+  });
   $('optGfx').addEventListener('click', (e) => {
     const b = e.target.closest('[data-gfx]');
     if (!b) return;
@@ -13130,16 +13603,13 @@
     refreshGates();
     $('tileHouseSub').textContent = D.HOUSE_TIERS[houseTier()].name;
     const asks = Object.keys(D.STORIES).filter((o) => storyOf(o) && storyChapter(o) && storyReady(o)).length;
-    $('tilePeopleSub').textContent = asks ? `${asks} waiting` : 'Stories';
+    $('tilePeopleSub').textContent = asks ? `${asks} waiting` : 'Neighbors & friends';
     const home = place === 'home' && !visit;
     $('tileDecorate').classList.toggle('hidden', !home);
     $('hubTitle').textContent = place === 'park' ? LOC().name : 'Menu';
-    $('tileBagSub').textContent = `${state.toys.length} toy${state.toys.length === 1 ? '' : 's'}`;
     let all = 0, got = 0;
     for (const [id] of bookPages()) { const pg = bookPage(id); all += pg.total; got += pg.done; }
     $('tileAlbumSub').textContent = `${got} / ${all}`;
-    const left = state.daily && unlockedFeat('daily') ? state.daily.items.filter((c) => !c.done).length : 0;
-    $('tileDailySub').textContent = !state.daily ? 'Today' : left ? `${left} left` : 'All done';
     computeComfort();
     renderComfortChip();
     renderEventRow();
@@ -13172,7 +13642,13 @@
     if (act === 'ball') tutEvent('throw');
     if (act === 'menu') openHub();
     else if (act === 'photo') { if (needRank('photo')) enterPhoto(); }
-    else if (act === 'me') openCreator('edit');
+    else if (act === 'me') { openCreator('edit'); $('crJump').classList.toggle('hidden', !unlockedFeat('photo') || place === 'home' && !!visit); }
+    else if (act === 'peopleAll') { if (unlockedFeat('stories')) openPeople(); else { $('hub').classList.add('hidden'); openFriends(); } }
+    else if (act === 'jumpFriends') { $('people').classList.add('hidden'); openFriends(); }
+    else if (act === 'jumpMuseum') { $('album').classList.add('hidden'); openMuseum(); }
+    else if (act === 'jumpCritters') { $('album').classList.add('hidden'); openCritters(); }
+    else if (act === 'jumpBag') { $('album').classList.add('hidden'); openBag(); }
+    else if (act === 'jumpPhoto') { $('creator').classList.add('hidden'); if (needRank('photo')) enterPhoto(); }
     else if (act === 'inbox') openInbox();
     else if (act === 'event') { const def = eventDef(); if (def) news({ title: `Today: ${def.title}`, text: eventText(), th: TH('pic', def.icon) }); }
     else if (act === 'bowls') fillAll();
@@ -13218,6 +13694,10 @@
       buildYardViz(); refreshUI(); renderInv();
       if (decoTab === 'yard') tip('yard', { title: 'Your yard', text: 'This is the land around your home. Put garden things and agility obstacles on the lawn, expand it, and tap Course to set the order your dog runs them in.', icon: 'sprout' });
     }
+    else if (act === 'scrapAll') { if (sheetDog) { const d = sheetDog; $('dogSheet').classList.add('hidden'); openJournal(d); } }
+    else if (act === 'tryTurn') { if (tryOn) { tryOn.rot = (tryOn.rot + 1) % 4; tryPlace(tryOn.i, tryOn.j); } }
+    else if (act === 'tryCancel') endTry();
+    else if (act === 'tryBuy') tryBuy();
     else if (act === 'yardCourse') setYardSub(yardSub === 'course' ? 'place' : 'course');
     else if (act === 'yardGrow') growYard();
     else if (act === 'yardClear') { yardDraft = []; buildYardViz(); renderInv(); }
@@ -13812,7 +14292,7 @@
     if (dogs.some((d) => d.mood() === 'great')) tip('great', { title: 'A great mood', text: 'Happy, well-fed dogs are in a great mood: they find collectibles more often and learn tricks easier.', icon: 'heart' });
     if (isNight() && !S.env?.dark) tip('night', { title: 'Night time', text: 'A day in the game lasts one hour, so night comes around often. Some collectibles and encounters only happen after dark.', icon: 'moon' });
     if (curWeather().muddy && !home) tip('rain', { title: 'Rainy walks', text: 'Rain makes walks muddy. A raincoat from the shop keeps the worst off.', icon: 'rain' });
-    if (state.daily) tip('daily', { title: 'Daily challenges', text: 'Three new challenges every day, in Menu → Challenges. Finish all three for a bonus.', icon: 'list' });
+    if (state.track) tip('track', { title: 'Your season track', text: 'Eight steps every season, made of things you do anyway. Menu → Next up shows how far you are. Steps you don’t finish come along to the next season.', icon: 'list' });
     if (comfort.paws >= 2) tip('comfort', { title: 'Home comfort', text: 'More furniture, combos and decorated rooms make your home cozier, and cozy homes keep dogs happy.', icon: 'comfort' });
     if (unlockedFeat('offleash') && dogs.some((d) => d.trickLvl('come') >= CONFIG.OFFLEASH_COME_LEVEL)) tip('offleash', { title: 'Off the leash', text: 'Your dog knows Come well enough to run free on walks. Tap a dog on a walk and choose Unleash on its card, and Call back to bring them back.', icon: 'unleash' });
   }
@@ -14847,6 +15327,7 @@
   let crMode = 'edit', crTab = 'look';
   function openCreator(mode = 'edit') {
     crMode = mode;
+    $('crJump').classList.add('hidden');
     crTab = mode === 'new' ? 'look' : 'now';
     $('crTitle').textContent = mode === 'new' ? 'Make your character' : 'You';
     $('crClose').classList.toggle('hidden', mode === 'new');
@@ -16913,7 +17394,10 @@
   function funCtx() {
     if (fun || mode !== 'normal' || visit || title) return null;
     const pp = player.root.position;
-    if (place === 'home' && nearDoor(pp) && !venueId) return 'door';
+    if (place === 'home' && !venueId && yardOn()) {
+      if (yardGate && flatDist(pp, yardGate) < 1.3) return 'gate';
+      if (yardMail && flatDist(pp, new V3(yardMail.i + 0.5, 0, yardMail.j + 0.5)) < 1.5 && unlockedFeat('letters')) return 'mailbox';
+    } else if (place === 'home' && nearDoor(pp) && !venueId) return 'door';
     const hc = hobbyCtx(pp) || round3Ctx(pp);
     if (hc) return hc;
     if (unlockedFeat('piles') && patches.length && nearPatch(pp, 2.2)) return patches[0].kind === 'snow' ? 'shovel' : 'rake';
@@ -17341,7 +17825,7 @@
     const better = !prev || total < prev.t;
     if (better) G.best[C.id] = { t: total, dog: d.name, faults: F.faults };
     journalAdd(d, 'agility1', '🏁', `Ran an agility course for the first time (${total} s)`);
-    if (F.faults === 0) journalAdd(d, 'agilityclean:' + C.id, '✨', `Ran the ${C.name.toLowerCase()} without a single fault`);
+    if (F.faults === 0 && journalAdd(d, 'agilityclean:' + C.id, '✨', `Ran the ${C.name.toLowerCase()} without a single fault`)) scrapWant = { at: performance.now() + 200, ic: '🏁', tx: `A clean run on the ${C.name.toLowerCase()}: ${total} s`, dogs: [d.id] };
     let msg = `${d.name}: ${total} s${F.faults ? ` (${F.time.toFixed(1)} s + ${F.faults} × ${D.TOURNEY.fault} s for faults)` : ', clean run!'}${better && prev ? ' · new best!' : ''}`;
     if (F.opt.tourney !== undefined) msg = tourneyResult(F, total) || msg;
     else if (total <= C.par) msg += ' · under par 🌟';

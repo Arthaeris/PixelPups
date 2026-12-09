@@ -2245,3 +2245,57 @@ body.photo #followChip, body.sheetOpen #followChip { display: none; }
 .decoBtns button.on { background: var(--g-sel); box-shadow: inset 0 0 0 2px var(--accent); }
 .decoBtns button:disabled { opacity: 0.45; }
 .courseSheet .yardDraw, #courseList .yardDraw { display: flex; align-items: center; gap: 6px; margin: 4px auto 10px; }
+
+/* the house's roof colour, in the Home sheet */
+.roofRow { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.roofRow small { font-weight: 800; color: var(--ink-2); margin-right: 4px; }
+.roofSw { width: 30px; height: 30px; border-radius: 50%; border: none; background: var(--c); box-shadow: inset 0 0 0 2px rgba(255,255,255,.7), 0 2px 6px rgba(28,20,60,.18); }
+.roofSw.sel { box-shadow: inset 0 0 0 2px #fff, 0 0 0 3px var(--accent); }
+
+/* the close-up walk camera: a soft blur at the top and bottom of the view, like a little model world */
+#softEdge { position: fixed; inset: 0; pointer-events: none; z-index: 0; opacity: 0; transition: opacity .6s;
+  -webkit-backdrop-filter: blur(2.4px); backdrop-filter: blur(2.4px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0,0,0,.55) 13%, transparent 32%, transparent 70%, rgba(0,0,0,.55) 86%, #000 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, rgba(0,0,0,.55) 13%, transparent 32%, transparent 70%, rgba(0,0,0,.55) 86%, #000 100%); }
+#softEdge.on { opacity: 1; }
+
+/* the shorter menu: What's new and Settings live in the header */
+#hub .sheetHead { gap: 8px; }
+#hub .sheetHead h2 { margin-right: auto; }
+.hdBtn { position: relative; width: 40px; height: 40px; flex: 0 0 40px; border: none; border-radius: 50%; display: grid; place-items: center; background: var(--g-card); box-shadow: inset 0 0 0 1px var(--g-line); color: var(--ink); font-size: 19px; }
+.hdBtn .badge { position: absolute; top: -4px; right: -4px; }
+.jumpRow { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.jumpRow .soft { display: inline-flex; align-items: center; gap: 6px; }
+.jumpRow.hidden { display: none; }
+
+/* the season track */
+.nuTrack { width: 40px; height: 40px; border-radius: 14px; font-size: 20px; display: grid; place-items: center; background: linear-gradient(160deg, #ffb15c, #ff7a3d); color: #fff; }
+.row.trk .chk b { font-weight: 900; }
+.row.trk.now { background: rgba(107, 92, 246, 0.12); box-shadow: inset 0 0 0 2px var(--accent); border-radius: 18px; }
+.row.trk:not(.done):not(.now) { opacity: 0.78; }
+.row.trk .rw { white-space: nowrap; font-size: 13px; }
+
+/* try it before buying */
+#tryBar { position: fixed; left: var(--pad-l, 12px); right: var(--pad-r, 12px); bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 30; padding: 14px 14px 12px; border-radius: 30px; }
+.tryHead { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+.tryTxt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tryTxt b { font-size: 17px; }
+.tryTxt small { font-size: 12.5px; color: var(--ink-2); }
+.tryPrice { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; padding: 6px 12px; border-radius: 14px; background: var(--g-card); box-shadow: inset 0 0 0 1px var(--g-line); }
+.tryPrice s { opacity: .55; font-weight: 700; margin-left: 2px; }
+#tryBar .decoBtns button.tryBuy { flex: 1 1 120px; color: #fff; background: linear-gradient(160deg, #8a7bff, #6b5cf6); box-shadow: 0 6px 16px -8px rgba(80,60,200,.7); }
+#tryBar .decoBtns button:disabled { opacity: .45; }
+body.trying #actions, body.trying .ctxFloat, body.trying #speech { display: none !important; }
+.card.tryable { cursor: pointer; }
+.card .tryTag { position: absolute; top: 8px; left: 8px; z-index: 2; display: inline-flex; align-items: center; gap: 3px; font-style: normal; font-size: 10.5px; font-weight: 800; padding: 3px 7px; border-radius: 10px; background: rgba(255,255,255,.75); color: var(--accent); }
+.card .tryTag svg { width: 12px; height: 12px; }
+
+/* the scrapbook on a dog's sheet */
+.scrapHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.scrapHead .soft { padding: 5px 12px; font-size: 12px; }
+.scrapGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 12px; margin: 6px 2px 16px; }
+.polaroid { margin: 0; background: #fff; padding: 7px 7px 9px; border-radius: 6px; box-shadow: 0 8px 18px -10px rgba(40, 20, 0, .5); transform: rotate(var(--r, 0deg)); }
+.polaroid img { width: 100%; aspect-ratio: 36 / 22; object-fit: cover; border-radius: 3px; display: block; }
+.polaroid figcaption { margin-top: 6px; color: #3a2f45; line-height: 1.25; }
+.polaroid figcaption b { display: block; font-size: 12px; font-weight: 800; }
+.polaroid figcaption small { font-size: 11px; opacity: .6; }
