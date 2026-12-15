@@ -300,6 +300,7 @@
   world.background = new THREE.Color(0xcfe6f2);
   const fog = new THREE.Fog(0xcfe6f2, 24, 50);
   let fogPush = 0;   // fog distances follow the camera, so zooming out never fogs the view
+  let camHaze = null;   // a far haze for the wide walk cameras (set by the camera, read when the light is set)
 
   const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.5, 300);
   const hemiLight = new THREE.HemisphereLight(0xffffff, 0xb9a88a, 0.85);
@@ -805,6 +806,7 @@
     return out;
   }
   let clockNow = berlinNow();
+  let debugWeather = null;   // only for checking looks (?debug)
   let weatherId = weatherFor(clockNow);
   const curWeather = () => D.WEATHER[weatherId] || D.WEATHER.sun;
   let lightning = 0;
@@ -813,7 +815,7 @@
 
   function tickClock() {
     clockNow = berlinNow();
-    const w = weatherFor(clockNow);
+    const w = debugWeather || weatherFor(clockNow);
     if (w !== weatherId) {
       weatherId = w;
       const W = curWeather();
@@ -854,8 +856,9 @@
         fog.far = W.fog ? 20 : (S.fog ? S.fog.far : 50);
       }
       fog.near += fogPush; fog.far += fogPush;
-      // fog only when it's actually foggy (or the place itself is misty, like the caves)
-      world.fog = W.fog || (E && E.fog) ? fog : null;
+      // fog only when it's actually foggy (or the place itself is misty, like the caves); the wide walk cameras add a far haze
+      if (!(W.fog || (E && E.fog)) && camHaze) { fog.near = camHaze[0]; fog.far = camHaze[1]; }
+      world.fog = W.fog || (E && E.fog) || camHaze ? fog : null;
     } else {
       world.fog = null;
     }
@@ -11672,6 +11675,81 @@
     camLook.copy(tmCam.look);
     fogPush = 0;
   }
+  // ----- walk cameras -----
+  // Legacy (the original, high and fixed) and Close-up stay as they were. The newer ones sit lower, see further
+  // and show the land beyond; some turn gently with the way you walk.
+  //   elev: how high above the horizon the camera looks down (degrees); dist: how far back; hfov: how wide (degrees,
+  //   across the screen); ahead: the view looks a little ahead of you, so you sit lower on screen with more in front;
+  //   turn: how far the view swings round behind your walking direction (0 = never, 1 = all the way);
+  //   adapt: closer and higher in woods and under roofs, further and lower out in the open and up high.
+  const CAM_STYLES = {
+    vista: { elev: 27, dist: 16, hfov: 52, ahead: 3.5, turn: 0, haze: [90, 340] },
+    trail: { elev: 22, dist: 12.5, hfov: 60, ahead: 3.5, turn: 1, haze: [80, 320] },
+    diorama: { elev: 36, dist: 27, hfov: 30, ahead: 2, turn: 0, soft: true, haze: [120, 380] },
+    explorer: { elev: 29, dist: 14, hfov: 54, ahead: 3.5, turn: 0.45, adapt: true, haze: [90, 340] },
+  };
+  const wc = { on: false, az: 0, elev: 30, dist: 14, look: new V3(), last: new V3(), moveAz: null, open: 0.5 };
+  const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return d; };
+  function walkCamera(dt, snap, CS) {
+    const p = player.root.position;
+    const baseAz = Math.atan2(CAM_BASE.x, CAM_BASE.z);
+    if (!wc.on || snap) { wc.on = true; wc.az = baseAz; wc.elev = CS.elev; wc.dist = CS.dist; wc.look.set(p.x, p.y + 0.6, p.z); wc.last.copy(p); wc.moveAz = null; }
+    // which way you're walking (only while you actually walk, so standing still never swings the view)
+    const mx = p.x - wc.last.x, mz = p.z - wc.last.z, sp = Math.hypot(mx, mz) / Math.max(dt, 1e-3);
+    wc.last.copy(p);
+    if (sp > 1.2) wc.moveAz = Math.atan2(-mx, -mz);   // the camera sits behind: opposite to the way you go
+    let wantAz = baseAz;
+    if (CS.turn && wc.moveAz !== null) wantAz = baseAz + clamp(angDiff(wc.moveAz, baseAz), -Math.PI * CS.turn, Math.PI * CS.turn);
+    if (CS.turn && sp > 1.2) wc.az += angDiff(wantAz, wc.az) * (snap ? 1 : damp(0.25, dt));
+    else if (!CS.turn) wc.az = baseAz;
+    // adapt: open ground and high places pull back and down; woods and roofs bring it in and up
+    let elev = CS.elev, dist = CS.dist;
+    if (CS.adapt && terrainOn()) {
+      let n = 0;
+      for (const c of parkColliders) { if (c.r === undefined || c.pocket) continue; const d = Math.hypot(c.x - p.x, c.z - p.z); if (d < 7) n++; }
+      let rise = 0;
+      for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; rise += p.y - S.upper(p.x + Math.cos(a) * 12, p.z + Math.sin(a) * 12); }
+      rise /= 8;
+      const open = clamp(1 - n / 9, 0, 1) * 0.7 + clamp(rise / 3, 0, 1) * 0.3;
+      wc.open = lerp(wc.open, open, snap ? 1 : damp(0.3, dt));
+      elev = lerp(42, 24, wc.open); dist = lerp(11, 17.5, wc.open);
+    }
+    if (roofOver) { elev = Math.max(elev, 50); dist *= 0.75; }
+    if (terrainOn() && atLookout()) { dist *= 1.2; elev -= 3; }
+    dist *= zoom;
+    wc.elev = lerp(wc.elev, elev, snap ? 1 : damp(0.1, dt));
+    wc.dist = lerp(wc.dist, dist, snap ? 1 : damp(0.08, dt));
+    // field of view: set by how wide the view is across the screen, kept sensible on a tall phone
+    const vfov = clamp((2 * Math.atan(Math.tan((CS.hfov * Math.PI) / 360) / camera.aspect) * 180) / Math.PI, 26, 64);
+    if (Math.abs(camera.fov - vfov) > 0.01 || camera.far !== 520) { camera.fov = vfov; camera.far = 520; camera.updateProjectionMatrix(); }
+    const e = (wc.elev * Math.PI) / 180, hx = Math.sin(wc.az) * Math.cos(e), hz = Math.cos(wc.az) * Math.cos(e), hy = Math.sin(e);
+    // look a little ahead of you (away from the camera)
+    const fl = Math.hypot(hx, hz) || 1;
+    const tx = p.x - (hx / fl) * CS.ahead, tz = p.z - (hz / fl) * CS.ahead;
+    const ly = (terrainOn() ? p.y : 0) + 0.7;
+    const k = snap ? 1 : damp(0.02, dt);
+    wc.look.set(lerp(wc.look.x, tx, k), snap ? ly : lerp(wc.look.y, ly, damp(0.05, dt)), lerp(wc.look.z, tz, k));
+    camLook.copy(wc.look);
+    camDist = wc.dist;
+    let cx = wc.look.x + hx * wc.dist, cy = wc.look.y + hy * wc.dist, cz = wc.look.z + hz * wc.dist;
+    // never inside a hill: rise over any ground between you and the camera
+    if (terrainOn()) {
+      for (let s = 0.15; s <= 1.001; s += 0.12) {
+        const x = wc.look.x + (cx - wc.look.x) * s, z = wc.look.z + (cz - wc.look.z) * s, need = S.upper(x, z) + 1.6;
+        const yAt = wc.look.y + (cy - wc.look.y) * s;
+        if (yAt < need) cy += (need - yAt) / s;
+      }
+    }
+    // the joystick goes the way the view faces
+    camOffsetDir.set(hx, hy, hz);
+    camFwd.set(-hx, 0, -hz).normalize();
+    camRight.crossVectors(camFwd, new V3(0, 1, 0)).normalize();
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(wc.look);
+    fogPush = 0;
+    camHaze = CS.haze;
+    softEdge.classList.toggle('on', !!CS.soft && gfxLevel() > 0 && !camFocus);
+  }
   function updateCamera(dt, snap) {
     if (photo || mode === 'trick') softEdge.classList.remove('on');
     if (photo) { photoCamera(snap ? 0 : dt); return; }
@@ -11710,6 +11788,9 @@
       tz = lerp(cz, p.z, 0.5);
       dist = 5.5 + CHUNK * 0.85;
     } else {
+      // the newer walk cameras have their own rig
+      const CS = place === 'park' && mode === 'normal' ? CAM_STYLES[prefs.walkCam] : null;
+      if (CS) { walkCamera(dt, snap, CS); return; }
       tx = p.x; tz = p.z;
       dist = closeCam() ? 8.4 : 11;
       // up on a lookout you see further; tucked under a cliff, the camera comes in close
@@ -11728,6 +11809,9 @@
     camDist = lerp(camDist, dist, snap ? 1 : damp(0.05, dt));
     if (Math.abs(viewAng - viewAngTo) > 1e-4) setViewAngle(snap ? viewAngTo : (Math.abs(viewAngTo - viewAng) < 0.003 ? viewAngTo : lerp(viewAng, viewAngTo, damp(0.0004, dt))));
     fogPush = Math.max(0, camDist - 12);
+    camHaze = null;
+    if (wc.on) { wc.on = false; setViewAngle(viewAng); }
+    if (camera.fov !== 45 && !photo) { camera.fov = 45; camera.far = 300; camera.updateProjectionMatrix(); }
     camera.position.set(camLook.x + camOffsetDir.x * camDist, camLook.y + camOffsetDir.y * camDist, camLook.z + camOffsetDir.z * camDist);
     camera.lookAt(camLook);
     softEdge.classList.toggle('on', place === 'park' && closeCam() && gfxLevel() > 0 && mode === 'normal' && !camFocus);
@@ -21316,6 +21400,8 @@
       openDogSheet, renderDogSheet, startExam, examTry, examEnd, badgeRows, addSpec, heartsOfBond, get sheetDog() { return sheetDog; },
       rank, rankInfo, xpAtRank, gainXP, earn, addMastery, starsOf, unlockedFeat, needRank, refreshGates, openRanks, renderShop, fillAll, recordWalk, get notes() { return [...notes]; },
       // a picture from any point of view (for checking places): eye, target, size, field of view
+      setWeatherNow(w) { debugWeather = w; weatherId = w; },
+      snapCamera() { updateCamera(0.016, true); },
       shotView(e, t, w, h, fov = 42) {
         camera.position.set(e[0], e[1], e[2]); camera.fov = fov; camera.aspect = w / h; camera.updateProjectionMatrix(); camera.lookAt(t[0], t[1], t[2]);
         camLook.set(t[0], t[1], t[2]); camDist = camera.position.distanceTo(camLook);

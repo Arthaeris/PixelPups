@@ -4409,6 +4409,40 @@ vec3 ppSky(vec3 dir, int q) {
       if (r() < 0.45) pineTree(root, x, 0, z, r, 1.2 + r() * 0.4); else oakTree(root, x, 0, z, r, 1.1 + r() * 0.4);
     }
     for (let k = 0; k < 30; k++) { const x = -60 + k * 4 + r() * 1.5, z = 31.5 + r() * 1.5; oakTree(root, x, 0, z, r, 1.1 + r() * 0.3); }
+    // ---------- the land beyond: fields and woods out to the horizon, hills behind them (so a low camera sees a world) ----------
+    {
+      const cx = (L.X0 + L.X1) / 2, cz = (L.Z0 + L.Z1) / 2, FAR = [];
+      FAR.push([cx, -0.09, cz, 1000, 0.1, 1000, PAL.outsideB || '#64a250']);
+      // field patches of slightly different greens and gold, like farmland seen from a hill
+      for (let k = 0; k < 90; k++) {
+        const a = r() * Math.PI * 2, d = 120 + r() * 240, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d * 0.9;
+        if (z > 40 && Math.abs(x) < 120) continue;
+        FAR.push([x, -0.05, z, 30 + r() * 40, 0.06, 24 + r() * 30, ['#7fb95e', '#8cc066', '#a9c46a', '#c9c27a', '#6fae55'][k % 5]]);
+      }
+      // woods beyond the hedge: tree crowns, thick near the park, thinning out
+      const crowns = ['#3f8a3a', '#4a9440', '#3a7f36', '#468f3f', '#55994a'];
+      for (let k = 0; k < 700; k++) {
+        const a = r() * Math.PI * 2, d = 82 + Math.pow(r(), 1.6) * 130, x = cx + Math.cos(a) * d * 0.95, z = cz + Math.sin(a) * d * 0.98;
+        if (z > 36 && Math.abs(x) < 110) continue;
+        if (r() < 0.3 && d > 140) continue;
+        const w = 3 + r() * 3, hh = 3 + r() * 5;
+        FAR.push([x, hh / 2 + 1, z, w, hh, w, crowns[k % 5]]);
+        FAR.push([x, 0.6, z, 0.6, 1.2, 0.6, '#5d4030']);
+      }
+      // hills on the horizon, layered and soft: wide, low steps, greener near, cooler further off
+      for (let k = 0; k < 30; k++) {
+        const a = (k / 30) * Math.PI * 2 + r() * 0.15, far = k % 2, d = (far ? 330 : 250) + r() * 40, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+        const W0 = 110 + r() * 80, H0 = (far ? 30 : 16) + r() * (far ? 22 : 12), tiers = 9;
+        const col = far ? ['#6f9f8a', '#78a692', '#6a9886'] : ['#5f9a4c', '#66a052', '#5a9448'];
+        for (let t = 0; t < tiers; t++) {
+          const f = 1 - t / tiers, w = W0 * Math.sqrt(f) * (0.9 + r() * 0.15), hh = H0 / tiers;
+          FAR.push([x, hh * t + hh / 2, z, w, hh, w * (0.75 + r() * 0.3), col[t % 3]]);
+        }
+        // a few trees along the near hills' brows
+        if (!far) for (let t = 0; t < 10; t++) { const tx = x + (r() - 0.5) * W0 * 0.6, tz = z + (r() - 0.5) * W0 * 0.5; FAR.push([tx, H0 * 0.5 + 3, tz, 4, 6, 4, '#3f7f3a']); }
+      }
+      boxBatch(root, FAR);
+    }
     // ---------- tunnels: nothing up top sits over a roof (it would be in the way down below) ----------
     for (let k = colliders.length - 1; k >= 0; k--) { const c = colliders[k]; if (c.under) continue; const cx = c.r !== undefined ? c.x : (c.x0 + c.x1) / 2, cz = c.r !== undefined ? c.z : (c.z0 + c.z1) / 2; if (L.covered(cx, cz) && !c.low) colliders.splice(k, 1); }
     // ---------- little pockets you can never reach are closed off (so nothing turns up in them) ----------
