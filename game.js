@@ -9132,6 +9132,9 @@
     if (!M || M.loc !== loc) return;
     const w = walkers.find((x) => x.info.owner === M.owner);
     if (!w) return;
+    // a meeting arranged before a place was rebuilt moves to the same-named spot (or the first one) in the new layout
+    const cur = D.MEET_SPOTS[loc] || [];
+    if (cur.length && !cur.some((s) => s[1] === M.spot[1] && s[2] === M.spot[2])) M.spot = cur.find((s) => s[0] === M.spot[0]) || cur[0];
     const [, x, z] = M.spot;
     w.meet = true;
     w.pause = 1e9;
@@ -9665,6 +9668,11 @@
     player.root.position.set(0, groundAt(0, 16), 16);
     player.root.rotation.y = player.face = Math.PI;
     pTrail.length = 0;
+    // a treasure map drawn for this place before it was rebuilt is redrawn for the new layout (same place, still yours)
+    if (S.mapVer && state.tmap && state.tmap.loc === loc && state.tmap.mv !== S.mapVer) {
+      const M = makeMap(loc);
+      if (M) state.tmap = M; else state.tmap.mv = S.mapVer;
+    }
     // a place that was rebuilt starts with a blank map again (the old one would not fit)
     if (S.mapVer) {
       state.exploredVer = state.exploredVer || {};
@@ -18438,8 +18446,8 @@
     return sc.colliders.some((c) => (c.r !== undefined ? (x - c.x) ** 2 + (z - c.z) ** 2 < (c.r + 0.5) ** 2 : x > c.x0 - 0.5 && x < c.x1 + 0.5 && z > c.z0 - 0.5 && z < c.z1 + 0.5));
   }
   // a map to treasure: near something you'd recognise, somewhere you can go
-  function makeMap() {
-    const places = Object.keys(D.LOCATIONS).filter((l) => locUnlocked(l) && l !== 'caves');
+  function makeMap(only) {
+    const places = only ? [only] : Object.keys(D.LOCATIONS).filter((l) => locUnlocked(l) && l !== 'caves');
     for (let tries = 0; tries < 12; tries++) {
       const l = pick(places), sc = sceneOf(l);
       const marks = [];
@@ -18453,7 +18461,8 @@
       for (let k = 0; k < 60; k++) {
         const a = rand(0, TAU), r = (m.r || 0) + rand(2.5, 4.5), x = m.x + Math.sin(a) * r, z = m.z + Math.cos(a) * r;
         if (sceneSolid(sc, x, z) || (sc.height && Math.abs(sc.height(x, z) - h0) > 0.3) || Math.hypot(x, z - 18) < 4) continue;
-        return { loc: l, x: +x.toFixed(2), z: +z.toFixed(2), mark: { name: m.name, ic: m.ic, x: m.x, z: m.z }, note: fill(pick(D.MAP_NOTES), { mark: m.name, place: D.LOCATIONS[l].name }), gd: clockNow.gameDay };
+        if (sc.reachable && !sc.reachable(x, z)) continue;
+        return { loc: l, mv: sc.mapVer || 0, x: +x.toFixed(2), z: +z.toFixed(2), mark: { name: m.name, ic: m.ic, x: m.x, z: m.z }, note: fill(pick(D.MAP_NOTES), { mark: m.name, place: D.LOCATIONS[l].name }), gd: clockNow.gameDay };
       }
     }
     return null;
