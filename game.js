@@ -2697,13 +2697,14 @@
   const hiddenOf = (l) => ((state.hiddenFound || {})[l] || []);
   const hiddenTotal = (l) => Object.values(D.FINDS).filter((F) => F.loc === l && F.where && F.where.startsWith('hidden:')).length;
   function updateTerrain(dt) {
+    if (place === 'park' && S && S.range && player) recordTrail();
     roofOver = null;
     if (!terrainOn()) return;
     const p = player.root.position;
     // a cliff or a hill you are standing under turns see-through
     for (const r of S.roofs || []) {
       // buildings between you and the camera (r.occ) fade wherever you stand; caves and cliffs only from below
-      const under = (r.occ || p.y < 1.2) && r.test.some((t) => inRectXZ(t, p.x, p.z));
+      const under = (r.occ || p.y < 1.2 || (S.range && S.upper && S.upper(p.x, p.z) - p.y > 0.6)) && r.test.some((t) => inRectXZ(t, p.x, p.z));
       if (under && !r.occ) roofOver = r.id;
       const want = under ? (r.fadeTo !== undefined ? r.fadeTo : r.occ ? 0.12 : 0.16) : 1;
       if (r.fade === undefined) r.fade = 1;
@@ -2801,6 +2802,12 @@
     const f = furnitureAt(i, j);
     return !(f && D.ITEMS[f.type].solid);
   }
+  // the way you walked on this walk, a crumb every 0.7 steps (dogs that fall behind follow it)
+  const pTrail = [];
+  function recordTrail() {
+    const p = player.root.position, l = pTrail[pTrail.length - 1];
+    if (!l || Math.hypot(p.x - l.x, p.z - l.z) > 0.7) { pTrail.push({ x: p.x, z: p.z, y: p.y }); if (pTrail.length > 160) pTrail.shift(); }
+  }
   function lineClear(ax, az, bx, bz, ay) {
     const dx = bx - ax, dz = bz - az, d = Math.hypot(dx, dz);
     if (d < 1e-3) return true;
@@ -2840,8 +2847,18 @@
     const climbOK = (i, j, ni, nj) => !terrainOn() || Math.abs(nextH(i, j, ni, nj) - cellH(i, j)) <= climb + 0.01;
     // at home the stairs link the tile in front of them with the landing upstairs
     const sc = atHome && home().stairs && hasUpstairs() ? stairCells(home().stairs) : null;
-    for (let h = 0; h < queue.length && h < 9000; h++) {
-      const [i, j] = queue[h];
+    // on walks: best-first (A*) so long ways round — up a slope, over a bridge — are found quickly
+    const star = !atHome;
+    const gc = new Map([[si * 4096 + sj, 0]]), heap = [];
+    const hEst = (i, j) => { const a = Math.abs(i - ti), b = Math.abs(j - tj); return Math.max(a, b) + 0.414 * Math.min(a, b); };
+    const hpush = (f, i, j) => { heap.push([f, i, j]); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
+    const hpop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let c = 0; for (;;) { const l = c * 2 + 1, r = l + 1; let m = c; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === c) break; [heap[m], heap[c]] = [heap[c], heap[m]]; c = m; } } return top; };
+    if (star) hpush(hEst(si, sj), si, sj);
+    const done = new Set();
+    const limit = star ? (climb >= CLIMB + 0.1 ? 6000 : 30000) : 9000;
+    for (let h = 0; star ? heap.length && h < limit : h < queue.length && h < 9000; h++) {
+      let i, j;
+      if (star) { const t = hpop(); i = t[1]; j = t[2]; if (done.has(i * 4096 + j)) { h--; continue; } done.add(i * 4096 + j); } else [i, j] = queue[h];
       if (i === ti && j === tj) { found = true; break; }
       if (sc) {
         for (const [a, b] of [[sc.entry, sc.landing], [sc.landing, sc.entry]]) {
@@ -2852,7 +2869,8 @@
       }
       for (const [di, dj] of DIRS8) {
         const ni = i + di, nj = j + dj, k = key(ni, nj);
-        if (prev.has(k)) continue;
+        const ng = star ? gc.get(i * 4096 + j) + (di && dj ? 1.414 : 1) : 0;
+        if (star ? done.has(ni * 4096 + nj) || (gc.has(ni * 4096 + nj) && gc.get(ni * 4096 + nj) <= ng) : prev.has(k)) continue;
         if (atHome && (wallBlocks(i, j, ni, nj) || (di && dj && (wallBlocks(i, j, i + di, j) || wallBlocks(i, j, i, j + dj) || wallBlocks(i + di, j, ni, nj) || wallBlocks(i, j + dj, ni, nj))))) continue;
         const isGoal = ni === ti && nj === tj;
         const nh = nextH(i, j, ni, nj);
@@ -2863,7 +2881,7 @@
         if (di && dj && (!pass(i + di, j, nextH(i, j, i + di, j)) || !pass(i, j + dj, nextH(i, j, i, j + dj)) || !climbOK(i, j, i + di, j) || !climbOK(i, j, i, j + dj))) continue;
         prev.set(k, [i, j]);
         if (two) hAt.set(ni * 4096 + nj, nh);
-        queue.push([ni, nj]);
+        if (star) { gc.set(ni * 4096 + nj, ng); hpush(ng + hEst(ni, nj), ni, nj); } else queue.push([ni, nj]);
       }
     }
     if (!found) return [goal];
@@ -2877,7 +2895,7 @@
     const out = [];
     let cx = from.x, cz = from.z, i = 0;
     while (i < pts.length) {
-      let j = pts.length - 1;
+      let j = Math.min(pts.length - 1, i + 24);
       while (j > i && !lineClear(cx, cz, pts[j].x, pts[j].z, fy)) j--;
       out.push(pts[j]);
       cx = pts[j].x; cz = pts[j].z;
@@ -3911,7 +3929,22 @@
       if (N.ct <= 0 || Math.hypot(N.cx - tx, N.cz - tz) > 1 || Math.hypot(N.px - pos.x, N.pz - pos.z) > 1) {
         N.clear = lineClear(pos.x, pos.z, tx, tz, pos.y); N.ct = 0.25; N.cx = tx; N.cz = tz; N.px = pos.x; N.pz = pos.z;
       }
-      if (N.clear) { N.path = null; return null; }
+      if (N.clear) { N.path = null; N.crumb = null; return null; }
+      // fallen behind round a corner, or below a ledge you just climbed: take the way you went
+      if (place === 'park' && S && S.range && this.state === 'follow') {
+        recordTrail();
+        N.ctt = (N.ctt || 0) - dt;
+        if (N.ctt <= 0 || !N.crumb || Math.hypot(N.crumb.x - pos.x, N.crumb.z - pos.z) < 0.45) {
+          N.ctt = 0.3;
+          N.crumb = null;
+          for (let k = pTrail.length - 1, n = 0; k >= 0 && n < 45; k -= 2, n++) {
+            const c = pTrail[k];
+            if (Math.hypot(c.x - pos.x, c.z - pos.z) > 15 || Math.abs(c.y - pos.y) > 6) continue;
+            if (lineClear(pos.x, pos.z, c.x, c.z, pos.y)) { N.crumb = c; break; }
+          }
+        }
+        if (N.crumb) { N.path = null; return N.crumb; }
+      }
       if (!N.path || N.t <= 0 || Math.hypot(N.tx - tx, N.tz - tz) > 1.5) {
         N.path = findPath(pos, { x: tx, z: tz }, 0.62);
         N.t = 0.7; N.tx = tx; N.tz = tz;
@@ -3957,7 +3990,7 @@
           spawnEmoji('💫', this.headWorld(0.3), { size: 0.35, life: 0.9 });
         }
       }
-      if (place === 'park') this.applyLeash();
+      if (place === 'park') this.applyLeash(dt);
       this.trackRest(dt);
       if (this.spinY !== undefined) this.root.rotation.y = this.spinY;
       else this.root.rotation.y = angleLerp(this.root.rotation.y, this.face, damp(0.0004, dt));
@@ -4416,23 +4449,33 @@
       else this.idle();
     }
 
-    applyLeash() {
+    applyLeash(dt = 0) {
       if (this.offLeash || this.free || this.returning || this.state === 'fetch' || this.state === 'return' || (this.state === 'meet' && meetScene && !meetScene.called)) return;
       const pp = player.root.position, pos = this.root.position;
       const dx = pos.x - pp.x, dz = pos.z - pp.z, d = Math.hypot(dx, dz);
       // on hills the leash goes round corners: a dog walking the long way up the slope gets some slack
-      const clear = !terrainOn() || lineClear(pp.x, pp.z, pos.x, pos.z, pp.y);
-      const L = clear ? 3.2 : 7;
+      const LC = this.leashCheck || (this.leashCheck = { t: 0, clear: true, best: Infinity, lag: 0 });
+      LC.t -= dt;
+      if (LC.t <= 0 || d > 3.4) { LC.clear = !terrainOn() || lineClear(pp.x, pp.z, pos.x, pos.z, pp.y); LC.t = 0.15; }
+      const clear = LC.clear;
+      // making headway on the way round (your trail, a path)? plenty of slack. Not getting closer for a while? catch up.
+      if (!clear && d < LC.best - 0.4) { LC.best = d; LC.lag = 0; } else if (!clear) LC.lag += dt; else { LC.best = Infinity; LC.lag = 0; }
+      const roomy = S && S.range && place === 'park';
+      const L = clear ? 3.2 : roomy ? (LC.lag > 3.5 ? 6 : 18) : 7;
       if (d > L) {
         if (clear) {
-          pos.x = pp.x + (dx / d) * L;
-          pos.z = pp.z + (dz / d) * L;
+          // a dog that was a long way back is reeled in quickly but smoothly, never snapped to your side
+          const pull = d - L > 8 ? d - L : Math.min(d - L, Math.max(dt * 7, 0.02));
+          const nd = d - pull;
+          pos.x = pp.x + (dx / d) * nd;
+          pos.z = pp.z + (dz / d) * nd;
         } else {
           // really stuck: the dog catches up at your side
           const f = player.root.rotation.y;
           pos.set(pp.x - Math.sin(f) * 0.9, pp.y, pp.z - Math.cos(f) * 0.9);
           if (isSolid(pos.x, pos.z, pp.y) || !lineClear(pp.x, pp.z, pos.x, pos.z, pp.y)) pos.set(pp.x, pp.y, pp.z);
-          if (this.nav) this.nav.path = null;
+          if (this.nav) { this.nav.path = null; this.nav.crumb = null; }
+          LC.best = Infinity; LC.lag = 0;
         }
         this.face = Math.atan2(-dx, -dz);
         this.moving = true;
@@ -9621,6 +9664,7 @@
     player.moveTarget = null;
     player.root.position.set(0, groundAt(0, 16), 16);
     player.root.rotation.y = player.face = Math.PI;
+    pTrail.length = 0;
     // a place that was rebuilt starts with a blank map again (the old one would not fit)
     if (S.mapVer) {
       state.exploredVer = state.exploredVer || {};
@@ -9637,6 +9681,8 @@
       d.zoomLeft = 0;
       d.root.position.set(-0.6 * (dogs.length - 1) / 2 + i * 0.6, groundAt(0, 17.3), 17.3);
       d.rangeAt = null;
+      d.leashCheck = null;
+      if (d.nav) { d.nav.path = null; d.nav.crumb = null; }
       d.root.rotation.y = d.face = Math.PI;
       d.setState('follow');
     });
