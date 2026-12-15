@@ -2363,6 +2363,8 @@
     parkWater = S.water;
   }
   useScene('park');
+  // the park's meeting spots follow whichever plan the park is built from
+  if (ART.parkMeet) D.MEET_SPOTS.park = ART.parkMeet;
   const LOC = () => D.LOCATIONS[loc] || VLOC[loc] || D.LOCATIONS.park;
   const inPond = (x, z, m = 0) => S.ponds.some((p) => x > p.x0 - m && x < p.x1 + m && z > p.z0 - m && z < p.z1 + m);
   const onPath = (x, z) => S.onPath(x, z);
@@ -2718,6 +2720,8 @@
     // stepping into a hidden spot for the first time
     for (const sec of S.secrets || []) {
       if ((!sec.high && p.y > 1.2) || !sec.rects.some((t) => inRectXZ(t, p.x, p.z))) continue;
+      // places under the ground only count from down below (not walking over the top)
+      if (sec.under && !(S.upper && S.upper(p.x, p.z) - p.y > 0.6)) continue;
       const got = hiddenOf(loc);
       if (got.includes(sec.id)) continue;
       state.hiddenFound = state.hiddenFound || {};
@@ -3788,7 +3792,14 @@
         const nm = this.needMul();
         this.hunger -= R.hunger * this.mod('hunger') * (X.hunger || 1) * nm * dt;
         this.thirst -= R.thirst * (X.thirst || 1) * nm * dt;
-        this.energy -= R.energy * this.mod('energy') * this.mod('walkEnergy') * (pup ? 1.3 : 1) * (X.energy || 1) * nm * dt;
+        if (S && S.range && loc === 'park') {
+          // a place with a range: energy goes with the ground you cover (a full there-and-back leaves a dog just short of tired)
+          const p = this.root.position, lp = this.rangeAt || (this.rangeAt = p.clone());
+          let moved = Math.hypot(p.x - lp.x, p.z - lp.z);
+          lp.copy(p);
+          if (moved > 2 || ['fetch', 'zoom', 'play', 'playtoy', 'splash', 'scuffle'].includes(this.state)) moved = 0;
+          this.energy -= (S.range.idle * dt + S.range.perUnit * moved) * this.mod('energy') * this.mod('walkEnergy') * (pup ? 1.3 : 1) * nm;
+        } else this.energy -= R.energy * this.mod('energy') * this.mod('walkEnergy') * (pup ? 1.3 : 1) * (X.energy || 1) * nm * dt;
         const coat = this.acc.body && D.ACCESSORIES[this.acc.body].rainproof && W.precip ? 0.5 : 1;
         const rate = R.clean * this.mod('dirt') * (W.muddy ? D.NEEDS.rainDirt : 1) * (W.precip === 'snow' ? 1.3 : 1) * coat * dt;
         this.clean -= rate;
@@ -5170,7 +5181,7 @@
     for (const m of tspots.markers) if (m.parent) m.parent.remove(m);
     tspots.markers = [];
     tspots.walkUsed = new Set();
-    tspots.list = place === 'park' && S ? [...(TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
+    tspots.list = place === 'park' && S ? [...(S.trickSpots && loc === 'park' ? [] : TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
     for (const sp of tspots.list) {
       const g = new THREE.Group();
       const T = ALL_TRICKS[sp.trick];
@@ -9610,6 +9621,11 @@
     player.moveTarget = null;
     player.root.position.set(0, groundAt(0, 16), 16);
     player.root.rotation.y = player.face = Math.PI;
+    // a place that was rebuilt starts with a blank map again (the old one would not fit)
+    if (S.mapVer) {
+      state.exploredVer = state.exploredVer || {};
+      if (state.exploredVer[loc] !== S.mapVer) { state.explored = state.explored || {}; state.explored[loc] = []; state.exploredVer[loc] = S.mapVer; if (mmFog) mmFog.delete(loc); }
+    }
     if (S.roofs) S.roofs.forEach((r) => { r.fade = 1; r.mats.forEach((m) => { m.opacity = 1; m.depthWrite = true; if (m.transparent) { m.transparent = false; m.needsUpdate = true; } }); if (r.hide) r.hide.forEach((m) => { m.visible = true; }); if (r.squash) r.squash.scale.y = 1; });
     walkTotal = 0;
     walkInfo = { night: nightLevel > 0.5, storm: !!curWeather().lightning, rain: curWeather().precip === 'rain' };
@@ -9620,6 +9636,7 @@
       d.path = null;
       d.zoomLeft = 0;
       d.root.position.set(-0.6 * (dogs.length - 1) / 2 + i * 0.6, groundAt(0, 17.3), 17.3);
+      d.rangeAt = null;
       d.root.rotation.y = d.face = Math.PI;
       d.setState('follow');
     });
@@ -9671,7 +9688,8 @@
     if (!first) toast(intro || (parkLoot ? 'Walk time! Something is glinting in the grass… ✨' : W.muddy ? `Walk time! It's ${W.name.toLowerCase()} — expect muddy paws 🐾` : 'Walk time! Let your dog sniff the ✨ spots'));
     if (S.secrets && !first && SHAPE_TIPS[loc]) tip('shape:' + loc, { title: `${LOC().name} has grown`, text: SHAPE_TIPS[loc], icon: 'map' });
     if (loc === 'oldtown' && !first && (state.locWalks || {}).oldtown) tip('oldtown2', { title: 'Old Town has been rebuilt', text: 'A gate in the town wall, the market square with the town hall and its clock tower, Café Pfote’s terrace, a tram, the upper town with the church and the museum, and a promenade along the river with steps down to the quay. The courtyard and the spot under the bridge are still hidden somewhere.', icon: 'map' });
-    if (loc === 'park' && !first && (state.locWalks || {}).park) tip('park2', { title: 'The park got a makeover', text: 'Paths now wind around the big lawn, the pond has a jetty and a creek with a little bridge, and there’s a playground, a flower garden by the fountain and a pavilion on the hill. The rose garden and the grotto are still there, if you know where to look.', icon: 'map' });
+    if (loc === 'park' && !first && S.plan && (state.locWalks || {}).park) tip('park3', { title: 'The park has grown', text: 'Past the big lawn there are woods now, with a creek running down from a spring. Climb the long slope to the pavilion on the ridge, or the heath with the old watchtower. A full round takes your dog’s energy, so plan a rest. Some places are hidden — a few of them under the ground.', icon: 'map' });
+    if (loc === 'park' && !first && !S.plan && (state.locWalks || {}).park) tip('park2', { title: 'The park got a makeover', text: 'Paths now wind around the big lawn, the pond has a jetty and a creek with a little bridge, and there’s a playground, a flower garden by the fountain and a pavilion on the hill. The rose garden and the grotto are still there, if you know where to look.', icon: 'map' });
     if (loc === 'park' && unlockedFeat('minimap')) tip('minimap', { title: 'The mini-map', text: 'The little map in the top right shows sniff spots, shops and the way home. Tap it to make it bigger.', icon: 'map' });
   }
 
@@ -14050,6 +14068,8 @@
     st.photos = Array.isArray(st.photos) ? st.photos.filter((p) => p && typeof p.url === 'string' && p.url.startsWith('data:image') && Array.isArray(p.dogs)).slice(-12) : [];
     if (st.meetup && !(typeof st.meetup === 'object' && D.LOCATIONS[st.meetup.loc] && Array.isArray(st.meetup.spot) && D.NEIGHBORS.some((N) => N.owner === st.meetup.owner))) st.meetup = null;
     st.explored = obj(st.explored);
+    st.exploredVer = obj(st.exploredVer);
+    for (const k of Object.keys(st.exploredVer)) if (!D.LOCATIONS[k] || typeof st.exploredVer[k] !== 'number') delete st.exploredVer[k];
     for (const k of Object.keys(st.explored)) if (!D.LOCATIONS[k] || !Array.isArray(st.explored[k])) delete st.explored[k]; else st.explored[k] = st.explored[k].map((n) => (+n >>> 0) || 0);
     for (const k of Object.keys(st.mastery)) if (!D.LOCATIONS[k] || !(+st.mastery[k] >= 0)) delete st.mastery[k]; else st.mastery[k] = +st.mastery[k];
     if (!st.xpDay || typeof st.xpDay !== 'object' || typeof st.xpDay.n !== 'object') st.xpDay = null;
@@ -21240,6 +21260,13 @@
       openHouse, upgradeHouse, houseTier, roomCap, openPeople, renderPeople, storyMeet, storyPlay, storyTrick, storyComplete, storyReady, checkAllowance, get walkersList() { return walkers; },
       openDogSheet, renderDogSheet, startExam, examTry, examEnd, badgeRows, addSpec, heartsOfBond, get sheetDog() { return sheetDog; },
       rank, rankInfo, xpAtRank, gainXP, earn, addMastery, starsOf, unlockedFeat, needRank, refreshGates, openRanks, renderShop, fillAll, recordWalk, get notes() { return [...notes]; },
+      // a picture from any point of view (for checking places): eye, target, size, field of view
+      shotView(e, t, w, h, fov = 42) {
+        camera.position.set(e[0], e[1], e[2]); camera.fov = fov; camera.aspect = w / h; camera.updateProjectionMatrix(); camera.lookAt(t[0], t[1], t[2]);
+        camLook.set(t[0], t[1], t[2]); camDist = camera.position.distanceTo(camLook);
+        renderer.setPixelRatio(1); renderer.setSize(w, h, false); drawWorld();
+        return renderer.domElement.toDataURL('image/png');
+      },
       groundAt, moveWithCollision, findPath, lineClear, updateTerrain, get roofOver() { return roofOver; }, atLookout, hiddenOf, hiddenTotal, exploredShare, markExplored, mmBackground, mmFogLayer, updateMinimap, locNote,
       calEvents, activeEvents, completeEvent, calState, startHunts, get hunt() { return hunt; }, openCalendar, setWxTab, maybeInvite, meetupLive, finishMeetup, placeMeetup,
       openJournal, journalAdd, showAway, awayLines, inboxAdd, openInbox, whatNow, haptic, reactToFurniture, get furnNew() { return furnNew; }, calOf, gdOf, evKnown, revealPlaceEvents,
