@@ -13448,9 +13448,18 @@
   }
   // the walk camera: classic (high and wide) or close-up (nearer the dogs, softly blurred at the top and bottom)
   const closeCam = () => prefs.walkCam === 'close';
+  const CAM_INFO = {
+    classic: 'Legacy Perspective: the original view, high and fixed, looking down on the place.',
+    close: 'Nearer your dogs, with soft edges like a little model world (no blur on the Light setting).',
+    vista: 'Lower and wider, so you see out to the horizon. North stays up, like the map.',
+    trail: 'Low behind you, turning gently with the way you walk, so what’s ahead is always up the screen.',
+    diorama: 'Far away with a long lens, softly blurred at the edges: the park as a little model world.',
+    explorer: 'Changes with the place: wide on open ground and up high, closer among trees and in caves.',
+  };
   function showCam() {
-    $('optCam').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.cam === (closeCam() ? 'close' : 'classic')));
-    $('camInfo').textContent = closeCam() ? 'Nearer your dogs, with soft edges like a little model world (no blur on the Light setting). Pinch to zoom out any time.' : 'High and wide, so you see more of the place.';
+    const cur = CAM_INFO[prefs.walkCam] ? prefs.walkCam : 'classic';
+    $('optCam').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.cam === cur));
+    $('camInfo').textContent = CAM_INFO[cur] + ' Pinch to zoom any time.';
   }
   $('optCam').addEventListener('click', (e) => {
     const b = e.target.closest('[data-cam]');
