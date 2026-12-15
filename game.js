@@ -893,12 +893,13 @@
   //   from below; exposure; sat: colour richness; ink: outline darkness; ao: soft shadow where things meet;
   //   haze: distance fades toward the sky; split: warm lights and cool shadows; mats: how surfaces take the light.
   const LOOKS = {
-    sunlit: { sun: '#ffd193', sunK: 1.42, hemiSky: '#a9cdff', ground: '#8f8a55', hemiK: 0.72, exposure: 1.1, sat: 1.1, ink: 0.55, ao: 0.25, haze: 0.2, split: 0.7, warm: [1.1, 1.0, 0.84], cool: [0.84, 0.94, 1.14], glow: 0.14, minEl: 0.5 },
-    depth: { sun: '#fff4e4', sunK: 1.02, hemiSky: '#eef4ff', ground: '#bdb294', hemiK: 1.12, exposure: 1.18, sat: 1.04, ink: 0.35, ao: 0.75, haze: 0.32, split: 0.2, warm: [1.03, 1.0, 0.95], cool: [0.95, 0.98, 1.04], glow: 0.08 },
-    rich: { sun: '#fff0dc', sunK: 1.15, hemiSky: '#d6e8ff', ground: '#a39a7a', hemiK: 0.82, exposure: 1.1, sat: 1.08, ink: 0.5, ao: 0.32, haze: 0.18, split: 0.25, warm: [1.04, 1.0, 0.93], cool: [0.93, 0.97, 1.06], glow: 0.16, mats: 'rich' },
-    painted: { sun: '#fff1d0', sunK: 1.05, hemiSky: '#dcecff', ground: '#a8a070', hemiK: 1.05, exposure: 1.08, sat: 1.16, ink: 0.85, ao: 0, haze: 0.12, split: 0.4, warm: [1.07, 1.0, 0.88], cool: [0.88, 0.96, 1.1], glow: 0.1, mats: 'toon' },
+    // warm: golden sun, cool blue shadows that fall a little longer, warm/cool grading, soft shading in corners,
+    // and on Full graphics a gentle sheen on things (dogs, people, furniture, lamps) — the ground and trees stay matte
+    warm: { sun: '#ffd193', sunK: 1.38, hemiSky: '#a9cdff', ground: '#8f8a55', hemiK: 0.74, exposure: 1.1, sat: 1.09, ink: 0.55, ao: 0.25, haze: 0.18, split: 0.65, warm: [1.1, 1.0, 0.85], cool: [0.85, 0.95, 1.13], glow: 0.14, minEl: 0.5, mats: 'sheen' },
   };
-  const lookNow = () => { const p = prefsNow(); return NEW3 && LOOKS[p.look] ? LOOKS[p.look] : null; };
+  // the warm look is the default; 'original' keeps the look as it was before
+  const lookId = () => { const p = prefsNow(); return p.look === 'original' ? 'original' : 'warm'; };
+  const lookNow = () => (NEW3 && LOOKS[lookId()] ? LOOKS[lookId()] : null);
   const lkC = new THREE.Color();
   function applyLook(L) {
     const S2 = lookNow();
@@ -919,7 +920,7 @@
     if (U) {
       U.sat.value *= S2.sat;
       U.ink.value = S2.ink;
-      U.aoK.value = look.quality > 0 ? S2.ao : 0;
+      U.aoK.value = look.quality > 1 ? S2.ao : 0;   // corner shading only on Full graphics (phones that struggle step down automatically)
       U.tanHalf.value = Math.tan((camera.fov * Math.PI) / 360);
       U.hazeK.value = place === 'park' ? S2.haze * (1 - night * 0.6) : 0;
       U.hazeCol.value.copy(world.background);
@@ -929,8 +930,7 @@
     }
   }
   // materials for a look: plain matte surfaces become ones that take light in a richer way (or in painted bands)
-  const toonRamp = (() => { if (!NEW3) return null; const t = new THREE.DataTexture(new Uint8Array([70, 70, 70, 255, 150, 150, 150, 255, 215, 215, 215, 255, 255, 255, 255, 255]), 4, 1); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; })();
-  const matCache = { rich: new Map(), toon: new Map() };
+  const matCache = { sheen: new Map() };
   let matsNow = '';
   let envTex = null;
   function richEnv() {
@@ -953,23 +953,30 @@
     if (C.has(m)) return C.get(m);
     const o = { color: m.color, map: m.map, vertexColors: m.vertexColors, emissive: m.emissive, emissiveIntensity: m.emissiveIntensity, emissiveMap: m.emissiveMap, side: m.side, flatShading: m.flatShading, alphaTest: m.alphaTest };
     let n;
-    if (kind === 'toon') n = new THREE.MeshToonMaterial(Object.assign(o, { gradientMap: toonRamp }));
-    else {
+    {
       // dark trims and posts a little metallic, light stone and plaster matte, everything else a soft satin
       const l = m.color ? m.color.r * 0.3 + m.color.g * 0.59 + m.color.b * 0.11 : 0.5;
       const metal = m.color && l < 0.22 && Math.abs(m.color.r - m.color.b) < 0.08;
       const leafy = m.color && m.color.g > m.color.r * 1.15 && m.color.g > m.color.b * 1.15;
-      n = new THREE.MeshStandardMaterial(Object.assign(o, { roughness: metal ? 0.3 : leafy ? 0.78 : l > 0.75 ? 0.6 : 0.5, metalness: metal ? 0.65 : 0, envMap: richEnv(), envMapIntensity: leafy ? 0.5 : 0.95 }));
+      n = new THREE.MeshStandardMaterial(Object.assign(o, { roughness: metal ? 0.35 : leafy ? 0.85 : l > 0.75 ? 0.68 : 0.58, metalness: metal ? 0.55 : 0, envMap: richEnv(), envMapIntensity: leafy ? 0.35 : 0.6 }));
     }
     n.userData.fromLook = kind;
     C.set(m, n);
     return n;
   }
   function lookMaterials() {
-    const S2 = lookNow(), kind = S2 && S2.mats ? S2.mats : '';
+    const S2 = lookNow(), kind = S2 && S2.mats && look.quality > 1 ? S2.mats : '';
     if (kind === matsNow && !kind) return;
     world.traverse((o) => {
-      if (!o.isMesh || o.userData.noLook) return;
+      // only separate things get the sheen: the big batched ground, grass, trees and walls stay simple (that's most of the screen)
+      if (!o.isMesh || o.userData.noLook || o.isInstancedMesh) return;
+      if (o.userData.small === undefined) {
+        const G = o.geometry;
+        if (G && !G.boundingSphere) G.computeBoundingSphere();
+        const sc = o.scale ? Math.max(o.scale.x, o.scale.y, o.scale.z) : 1;
+        o.userData.small = !!(G && G.boundingSphere && G.boundingSphere.radius * sc < 1.6 && (G.attributes.position ? G.attributes.position.count : 0) < 3000);
+      }
+      if (!o.userData.small && o.userData.origMat === undefined) return;
       if (o.userData.origMat === undefined) { if (!kind) return; o.userData.origMat = o.material; }
       const orig = o.userData.origMat;
       if (o.userData.lookMat === kind) return;
@@ -13559,6 +13566,7 @@
     $('optGfx').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.gfx === g));
     const names = ['Light', 'Balanced', 'Full'];
     showCam();
+    showLook();
     $('gfxInfo').textContent = g === 'auto' ? `Shadows and outlines. Automatic turns them down if your phone needs it (now: ${names[gfxLevel()]}).` : ['No shadows or outlines: the smoothest on older phones.', 'Shadows a little softer and less detailed, outlines on.', 'Sharp shadows and outlines on everything.'][+g];
   }
   // the walk camera: classic (high and wide) or close-up (nearer the dogs, softly blurred at the top and bottom)
@@ -13576,6 +13584,18 @@
     $('optCam').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.cam === cur));
     $('camInfo').textContent = CAM_INFO[cur] + ' Pinch to zoom any time.';
   }
+  function showLook() {
+    const cur = lookId();
+    $('optLook').querySelectorAll('.seg').forEach((b) => b.classList.toggle('sel', b.dataset.look === cur));
+    $('lookInfo').textContent = cur === 'warm' ? 'Golden sunlight, cool blue shadows and soft shading in corners. On Full graphics, things also get a gentle sheen.' : 'The look as it was before: even white light.';
+  }
+  $('optLook').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-look]');
+    if (!b) return;
+    prefs.look = b.dataset.look;
+    savePrefs(); sfx('tap'); showLook();
+    applyEnvironment(); lookMaterials();
+  });
   $('optCam').addEventListener('click', (e) => {
     const b = e.target.closest('[data-cam]');
     if (!b) return;
@@ -21526,6 +21546,7 @@
       // a picture from any point of view (for checking places): eye, target, size, field of view
       setWeatherNow(w) { debugWeather = w; weatherId = w; },
       applyEnvironment, lookMaterials,
+      bench(n = 20) { renderer.render(world, camera); const t0 = performance.now(); for (let k = 0; k < n; k++) drawWorld(); renderer.getContext().finish(); return { ms: +((performance.now() - t0) / n).toFixed(1), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, progs: renderer.info.programs ? renderer.info.programs.length : 0 }; },
       snapCamera() { updateCamera(0.016, true); },
       shotView(e, t, w, h, fov = 42) {
         camera.position.set(e[0], e[1], e[2]); camera.fov = fov; camera.aspect = w / h; camera.updateProjectionMatrix(); camera.lookAt(t[0], t[1], t[2]);
