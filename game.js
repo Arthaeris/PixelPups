@@ -381,11 +381,14 @@
       uniforms: { tColor: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2() }, cnear: { value: 0.5 }, cfar: { value: 300 }, ink: { value: 0.62 }, grade: { value: new THREE.Vector3(1, 1, 1) }, sat: { value: 1 }, edges: { value: 1 },
         // photo mode: depth of field, vignette, grain, contrast, black & white, sepia
         dof: { value: 0 }, focusD: { value: 10 }, aper: { value: 0 }, px: { value: new THREE.Vector2() }, vig: { value: 0 }, grain: { value: 0 }, contrast: { value: 1 }, mono: { value: 0 }, sepia: { value: 0 }, lift: { value: 0 }, seed: { value: 0 }, aspect: { value: 0.5 },
+        // the looks: soft shadows in corners (ambient occlusion), a haze with distance, warm lights and cool shadows
+        aoK: { value: 0 }, aoR: { value: 0.7 }, tanHalf: { value: 0.41 }, hazeK: { value: 0 }, hazeCol: { value: new THREE.Color() }, hazeNear: { value: 30 }, hazeFar: { value: 160 }, splitK: { value: 0 }, warm: { value: new THREE.Vector3(1.06, 1.0, 0.9) }, cool: { value: new THREE.Vector3(0.9, 0.97, 1.08) },
         tBloom: { value: null }, bloomK: { value: 0 } },
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
       fragmentShader: [
         'uniform sampler2D tBloom; uniform float bloomK;',
         'uniform sampler2D tColor; uniform sampler2D tDepth; uniform vec2 texel; uniform float cnear; uniform float cfar; uniform float ink; uniform vec3 grade; uniform float sat; uniform float edges;',
+        'uniform float aoK; uniform float aoR; uniform float tanHalf; uniform float hazeK; uniform vec3 hazeCol; uniform float hazeNear; uniform float hazeFar; uniform float splitK; uniform vec3 warm; uniform vec3 cool;',
         'uniform float dof; uniform float focusD; uniform float aper; uniform vec2 px; uniform float vig; uniform float grain; uniform float contrast; uniform float mono; uniform float sepia; uniform float lift; uniform float seed; uniform float aspect;',
         'varying vec2 vUv;',
         'float lin(vec2 uv) { float z = texture2D(tDepth, uv).x * 2.0 - 1.0; return 2.0 * cnear * cfar / (cfar + cnear - z * (cfar - cnear)); }',
@@ -418,7 +421,27 @@
         '    if (d0 > cfar * 0.98) e = 0.0;',
         '    col *= 1.0 - ink * e * (1.0 - blur);',
         '  }',
+        '  if (aoK > 0.0) {',
+        '    float a0 = lin(vUv);',
+        '    if (a0 < cfar * 0.9) {',
+        '      float uvR = min(aoR / (a0 * tanHalf * 2.0), 0.03); float occ = 0.0;',
+        // pairs of samples either side: a pixel lying deeper than both neighbours sits in a corner or crease (flat ground never does)
+        '      for (int i = 0; i < 6; i++) {',
+        '        float an = float(i) * 0.5236;',
+        '        for (int s = 1; s <= 2; s++) {',
+        '          vec2 o = vec2(cos(an) / aspect, sin(an)) * uvR * float(s) * 0.5;',
+        '          float e1 = (a0 - lin(vUv + o)) / a0, e2 = (a0 - lin(vUv - o)) / a0;',
+        // both sides a little nearer (a corner): shade; one side far nearer (something standing in front): leave alone
+        '          float cc = min(e1, e2);',
+        '          occ += smoothstep(0.001, 0.012, cc) * (1.0 - smoothstep(0.03, 0.06, max(e1, e2)));',
+        '        }',
+        '      }',
+        '      col *= 1.0 - aoK * clamp(occ / 12.0 * 1.5, 0.0, 1.0);',
+        '    }',
+        '  }',
+        '  if (hazeK > 0.0) { float hd = lin(vUv); if (hd < cfar * 0.98) col = mix(col, hazeCol, hazeK * smoothstep(hazeNear, hazeFar, hd)); }',
         '  if (bloomK > 0.0) col += texture2D(tBloom, vUv).rgb * bloomK;',
+        '  if (splitK > 0.0) { float sl = dot(col, vec3(0.2126, 0.7152, 0.0722)); col *= mix(vec3(1.0), mix(cool, warm, smoothstep(0.12, 0.75, sl)), splitK); }',
         '  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));',
         '  col = mix(vec3(l), col, sat) * grade;',
         '  col = max(vec3(0.0), (col - 0.18) * contrast + 0.18);',
@@ -563,7 +586,7 @@
     // shadows outdoors follow the sun by day and the moon by night (never too low, so streets don't go dark)
     if (outdoors) {
       const dayK = clamp((hour - 5.4) / 1.4, 0, 1) * clamp((19.0 - hour) / 1.4, 0, 1);
-      withMinEl(lt1, sunV, 0.66); withMinEl(lt2, moonV, 0.8);
+      withMinEl(lt1, sunV, (lookNow() && lookNow().minEl) || 0.66); withMinEl(lt2, moonV, 0.8);
       lightDir.copy(lt2).lerp(lt1, dayK).normalize();
     } else lightDir.copy(SUN_DIR);
     // colours: the hour's palette, greyed by clouds, all one colour in fog
@@ -862,6 +885,98 @@
     } else {
       world.fog = null;
     }
+    applyLook(L);
+  }
+
+  // ----- the looks: lighting, colour and materials, chosen in Settings (the original stays as it was) -----
+  //   sun/hemi: colour and strength of the sunlight and of the sky's soft fill; ground: the colour light bounces up
+  //   from below; exposure; sat: colour richness; ink: outline darkness; ao: soft shadow where things meet;
+  //   haze: distance fades toward the sky; split: warm lights and cool shadows; mats: how surfaces take the light.
+  const LOOKS = {
+    sunlit: { sun: '#ffd193', sunK: 1.42, hemiSky: '#a9cdff', ground: '#8f8a55', hemiK: 0.72, exposure: 1.1, sat: 1.1, ink: 0.55, ao: 0.25, haze: 0.2, split: 0.7, warm: [1.1, 1.0, 0.84], cool: [0.84, 0.94, 1.14], glow: 0.14, minEl: 0.5 },
+    depth: { sun: '#fff4e4', sunK: 1.02, hemiSky: '#eef4ff', ground: '#bdb294', hemiK: 1.12, exposure: 1.18, sat: 1.04, ink: 0.35, ao: 0.75, haze: 0.32, split: 0.2, warm: [1.03, 1.0, 0.95], cool: [0.95, 0.98, 1.04], glow: 0.08 },
+    rich: { sun: '#fff0dc', sunK: 1.15, hemiSky: '#d6e8ff', ground: '#a39a7a', hemiK: 0.82, exposure: 1.1, sat: 1.08, ink: 0.5, ao: 0.32, haze: 0.18, split: 0.25, warm: [1.04, 1.0, 0.93], cool: [0.93, 0.97, 1.06], glow: 0.16, mats: 'rich' },
+    painted: { sun: '#fff1d0', sunK: 1.05, hemiSky: '#dcecff', ground: '#a8a070', hemiK: 1.05, exposure: 1.08, sat: 1.16, ink: 0.85, ao: 0, haze: 0.12, split: 0.4, warm: [1.07, 1.0, 0.88], cool: [0.88, 0.96, 1.1], glow: 0.1, mats: 'toon' },
+  };
+  const lookNow = () => { const p = prefsNow(); return NEW3 && LOOKS[p.look] ? LOOKS[p.look] : null; };
+  const lkC = new THREE.Color();
+  function applyLook(L) {
+    const S2 = lookNow();
+    const U = post ? post.mat.uniforms : null;
+    if (!S2) {
+      if (U) { U.aoK.value = 0; U.hazeK.value = 0; U.splitK.value = 0; U.ink.value = 0.62; }
+      if (NEW3) renderer.toneMappingExposure = 1.18;
+      hemiLight.color.set(0xffffff); hemiLight.groundColor.set(0xb9a88a); sunLight.color.set(0xffffff);
+      return;
+    }
+    const night = L ? L.night : 0;
+    // by day the look's colours; at night they fade back toward the moonlit original
+    sunLight.color.set(S2.sun).lerp(lkC.set(0xffffff), night);
+    hemiLight.color.set(S2.hemiSky).lerp(lkC.set(0xffffff), night);
+    hemiLight.groundColor.set(S2.ground);
+    sunLight.intensity *= S2.sunK; hemiLight.intensity *= S2.hemiK;
+    renderer.toneMappingExposure = S2.exposure;
+    if (U) {
+      U.sat.value *= S2.sat;
+      U.ink.value = S2.ink;
+      U.aoK.value = look.quality > 0 ? S2.ao : 0;
+      U.tanHalf.value = Math.tan((camera.fov * Math.PI) / 360);
+      U.hazeK.value = place === 'park' ? S2.haze * (1 - night * 0.6) : 0;
+      U.hazeCol.value.copy(world.background);
+      U.splitK.value = S2.split * (1 - night * 0.5);
+      U.warm.value.set(...S2.warm); U.cool.value.set(...S2.cool);
+      post.glow.k += S2.glow * (1 - night);
+    }
+  }
+  // materials for a look: plain matte surfaces become ones that take light in a richer way (or in painted bands)
+  const toonRamp = (() => { if (!NEW3) return null; const t = new THREE.DataTexture(new Uint8Array([70, 70, 70, 255, 150, 150, 150, 255, 215, 215, 215, 255, 255, 255, 255, 255]), 4, 1); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; })();
+  const matCache = { rich: new Map(), toon: new Map() };
+  let matsNow = '';
+  let envTex = null;
+  function richEnv() {
+    if (envTex || !NEW3 || !THREE.PMREMGenerator) return envTex;
+    // a soft sky to reflect: blue above, warm haze at the horizon, the ground below
+    const sc = new THREE.Scene(), geo = new THREE.SphereGeometry(10, 24, 12), cols = [];
+    const pos = geo.attributes.position, top = new THREE.Color('#8fc0f0'), hor = new THREE.Color('#f4efe2'), bot = new THREE.Color('#6f8f55'), c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) { const y = pos.getY(i) / 10; if (y > 0) c.copy(hor).lerp(top, Math.pow(y, 0.6)); else c.copy(hor).lerp(bot, Math.min(1, -y * 3)); cols.push(c.r, c.g, c.b); }
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    sc.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+    const pm = new THREE.PMREMGenerator(renderer);
+    envTex = pm.fromScene(sc, 0.04).texture;
+    pm.dispose();
+    return envTex;
+  }
+  const baseOBC = THREE.Material.prototype.onBeforeCompile;
+  function convertMat(m, kind) {
+    if (!m || !m.isMeshLambertMaterial || m.transparent || (m.onBeforeCompile && m.onBeforeCompile !== baseOBC) || m.userData.keepMat) return m;
+    const C = matCache[kind];
+    if (C.has(m)) return C.get(m);
+    const o = { color: m.color, map: m.map, vertexColors: m.vertexColors, emissive: m.emissive, emissiveIntensity: m.emissiveIntensity, emissiveMap: m.emissiveMap, side: m.side, flatShading: m.flatShading, alphaTest: m.alphaTest };
+    let n;
+    if (kind === 'toon') n = new THREE.MeshToonMaterial(Object.assign(o, { gradientMap: toonRamp }));
+    else {
+      // dark trims and posts a little metallic, light stone and plaster matte, everything else a soft satin
+      const l = m.color ? m.color.r * 0.3 + m.color.g * 0.59 + m.color.b * 0.11 : 0.5;
+      const metal = m.color && l < 0.22 && Math.abs(m.color.r - m.color.b) < 0.08;
+      const leafy = m.color && m.color.g > m.color.r * 1.15 && m.color.g > m.color.b * 1.15;
+      n = new THREE.MeshStandardMaterial(Object.assign(o, { roughness: metal ? 0.3 : leafy ? 0.78 : l > 0.75 ? 0.6 : 0.5, metalness: metal ? 0.65 : 0, envMap: richEnv(), envMapIntensity: leafy ? 0.5 : 0.95 }));
+    }
+    n.userData.fromLook = kind;
+    C.set(m, n);
+    return n;
+  }
+  function lookMaterials() {
+    const S2 = lookNow(), kind = S2 && S2.mats ? S2.mats : '';
+    if (kind === matsNow && !kind) return;
+    world.traverse((o) => {
+      if (!o.isMesh || o.userData.noLook) return;
+      if (o.userData.origMat === undefined) { if (!kind) return; o.userData.origMat = o.material; }
+      const orig = o.userData.origMat;
+      if (o.userData.lookMat === kind) return;
+      o.material = kind ? (Array.isArray(orig) ? orig.map((m) => convertMat(m, kind)) : convertMat(orig, kind)) : orig;
+      o.userData.lookMat = kind;
+    });
+    matsNow = kind;
   }
 
   // =====================================================================
@@ -1028,7 +1143,7 @@
       const sh = look.quality > 0;
       if (renderer.shadowMap.enabled !== sh) { renderer.shadowMap.enabled = sh; world.traverse((o) => { if (o.material) [].concat(o.material).forEach((m) => { m.needsUpdate = true; }); }); }
       if (sh) {
-        if (++shadowTick % 20 === 1) shadowize();
+        if (++shadowTick % 20 === 1) { shadowize(); lookMaterials(); }
         const ms = look.quality >= 2 ? 2048 : 1024;
         if (sunLight.shadow.mapSize.x !== ms) { sunLight.shadow.mapSize.set(ms, ms); if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; } }
         placeSun(camLook, 8 + camDist * 0.55);
@@ -21410,6 +21525,7 @@
       rank, rankInfo, xpAtRank, gainXP, earn, addMastery, starsOf, unlockedFeat, needRank, refreshGates, openRanks, renderShop, fillAll, recordWalk, get notes() { return [...notes]; },
       // a picture from any point of view (for checking places): eye, target, size, field of view
       setWeatherNow(w) { debugWeather = w; weatherId = w; },
+      applyEnvironment, lookMaterials,
       snapCamera() { updateCamera(0.016, true); },
       shotView(e, t, w, h, fov = 42) {
         camera.position.set(e[0], e[1], e[2]); camera.fov = fov; camera.aspect = w / h; camera.updateProjectionMatrix(); camera.lookAt(t[0], t[1], t[2]);
