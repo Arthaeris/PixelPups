@@ -2490,6 +2490,7 @@
   useScene('park');
   // the park's meeting spots follow whichever plan the park is built from
   if (ART.parkMeet) D.MEET_SPOTS.park = ART.parkMeet;
+  if (ART.townMeet) D.MEET_SPOTS.oldtown = ART.townMeet;
   const LOC = () => D.LOCATIONS[loc] || VLOC[loc] || D.LOCATIONS.park;
   const inPond = (x, z, m = 0) => S.ponds.some((p) => x > p.x0 - m && x < p.x1 + m && z > p.z0 - m && z < p.z1 + m);
   const onPath = (x, z) => S.onPath(x, z);
@@ -2829,8 +2830,8 @@
     // a cliff or a hill you are standing under turns see-through
     for (const r of S.roofs || []) {
       // buildings between you and the camera (r.occ) fade wherever you stand; caves and cliffs only from below
-      const under = (r.occ || p.y < 1.2 || (S.range && S.upper && S.upper(p.x, p.z) - p.y > 0.6)) && r.test.some((t) => inRectXZ(t, p.x, p.z));
-      if (under && !r.occ) roofOver = r.id;
+      const under = (r.occ || r.room || (r.below ? S.upper(p.x, p.z) - p.y > 0.6 : p.y < 1.2 || (S.range && S.upper && S.upper(p.x, p.z) - p.y > 0.6))) && r.test.some((t) => inRectXZ(t, p.x, p.z));
+      if (under && !r.occ && !r.room) roofOver = r.id;
       const want = under ? (r.fadeTo !== undefined ? r.fadeTo : r.occ ? 0.12 : 0.16) : 1;
       if (r.fade === undefined) r.fade = 1;
       if (Math.abs(r.fade - want) > 0.004) {
@@ -3216,7 +3217,9 @@
       walkTotal += moved;
       const step = 10 / specMult(null, 'athlete');
       while (walkDist >= step) { walkDist -= step; addCoins(1, pos); dogs.forEach((d) => addSpec(d, 'athlete', 0.2)); }
-      if (pos.z > 18.5 && Math.abs(pos.x) < 1.3) { goHome(); return; }
+      // walking out through the way you came in takes you home
+      const EX = (S && S.exit) || { x: 0, z: 20.2 };
+      if (pos.z > EX.z - 1.7 && Math.abs(pos.x - EX.x) < 1.3) { goHome(); return; }
     }
 
     player.phase += moved * 4.2;
@@ -5349,7 +5352,7 @@
     for (const m of tspots.markers) if (m.parent) m.parent.remove(m);
     tspots.markers = [];
     tspots.walkUsed = new Set();
-    tspots.list = place === 'park' && S ? [...(S.trickSpots && loc === 'park' ? [] : TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
+    tspots.list = place === 'park' && S ? [...(S.trickSpots && (loc === 'park' || S.townPlan) ? [] : TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
     for (const sp of tspots.list) {
       const g = new THREE.Group();
       const T = ALL_TRICKS[sp.trick];
@@ -9790,7 +9793,9 @@
     vendorTask = null;
     camFocus = null;
     player.moveTarget = null;
-    player.root.position.set(0, groundAt(0, 16), 16);
+    // a place can say where you come in (a shaped place may start somewhere else than the old gate)
+    const st0 = Array.isArray(S.spawn) ? { x: S.spawn[0], z: S.spawn[1] } : S.spawn || { x: 0, z: 16 };
+    player.root.position.set(st0.x, groundAt(st0.x, st0.z), st0.z);
     player.root.rotation.y = player.face = Math.PI;
     pTrail.length = 0;
     // a treasure map drawn for this place before it was rebuilt is redrawn for the new layout (same place, still yours)
@@ -9812,7 +9817,7 @@
       d.onArrive = null;
       d.path = null;
       d.zoomLeft = 0;
-      d.root.position.set(-0.6 * (dogs.length - 1) / 2 + i * 0.6, groundAt(0, 17.3), 17.3);
+      d.root.position.set(st0.x - 0.6 * (dogs.length - 1) / 2 + i * 0.6, groundAt(st0.x, st0.z + 1.3), st0.z + 1.3);
       d.rangeAt = null;
       d.leashCheck = null;
       if (d.nav) { d.nav.path = null; d.nav.crumb = null; }
@@ -10245,13 +10250,16 @@
   }
   // red light: nobody may step onto the crosswalks
   function quirkSolid(x, z) {
+    // nobody steps out on red, but whoever you are crossing with (your dogs) may finish crossing
+    if (place === 'park' && loc === 'oldtown' && S.q && S.q.crossings) return S.q.crossings.some((c) => c.state !== 'walk' && c.state !== 'flash' && !(c.hold > 0) && x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1);
     if (place !== 'park' || loc !== 'oldtown' || !quirk.light || quirk.light.green) return false;
     return S.q.crosswalks.some((c) => x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1);
   }
   function startQuirks() {
     quirk = { t: 0, gladeSeen: new Set(), flags: [false, false, false, false], plazaCoins: 0, gust: 0, nextGust: rand(12, 25) };
     const q = S.q;
-    if (loc === 'oldtown') { quirk.light = { green: false, t: D.CROSSWALK.red }; q.setPed(false); }
+    if (loc === 'oldtown' && q.crossings) { quirk.light = null; quirk.xt = 0; q.crossings.forEach((c) => { c.state = null; }); }
+    else if (loc === 'oldtown') { quirk.light = { green: false, t: D.CROSSWALK.red }; q.setPed(false); }
     if (loc === 'beach') {
       q.digs.forEach((s) => { s.treasure = false; s.mark.visible = false; });
       const t = pick(q.digs);
@@ -10513,7 +10521,67 @@
   const flatDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
   // ----- Old Town -----
+  // the new town: every crossing runs its own lights, in its own rhythm (wide roads give walkers longer)
+  function crossingPhase(X, tt) {
+    const T2 = X.t, cyc = T2.walk + T2.flash + T2.clear + T2.drive + T2.amber;
+    let u = (tt + X.phase * cyc) % cyc;
+    for (const k of ['walk', 'flash', 'clear', 'drive', 'amber']) { if (u < T2[k]) return [k, T2[k] - u]; u -= T2[k]; }
+    return ['walk', 0];
+  }
+  function updateCrossings(dt, q, pp) {
+    quirk.xt = (quirk.xt || 0) + dt;
+    const blink = Math.floor(quirk.xt * 3.3) % 2 === 0;
+    let near = null, nd = 1e9;
+    for (const X of q.crossings) {
+      const [st] = crossingPhase(X, quirk.xt);
+      const was = X.state;
+      X.hold = pp.x > X.x0 - 0.3 && pp.x < X.x1 + 0.3 && pp.z > X.z0 - 0.3 && pp.z < X.z1 + 0.3 ? 8 : (X.hold || 0) - dt;
+      if (st !== X.state || st === 'flash') X.show(st, blink);
+      X.state = st;
+      const d = Math.hypot(pp.x - X.cx, pp.z - X.cz) - Math.max(X.x1 - X.x0, X.z1 - X.z0) / 2;
+      if (Math.abs(pp.y - X.y) < 1.2 && d < nd) { nd = d; near = X; }
+      // the crossing you wait at turns green: dogs that stayed nicely get praised
+      if (st === 'walk' && was && was !== 'walk' && near === X && nd < 2.6) {
+        const stayed = dogs.filter((d2) => d2.state === 'stay');
+        if (stayed.length) {
+          stayed.forEach((d2) => { d2.tricks.stay = (d2.tricks.stay || 0) + 0.5; d2.happy = Math.min(100, d2.happy + 4); d2.addBond(1); spawnEmoji('⭐', d2.headWorld(0.4), { size: 0.4 }); d2.setState('follow'); });
+          const n = D.CROSSWALK.coins * stayed.length;
+          addCoins(n, pp);
+          state.stats.crosswalks = (state.stats.crosswalks || 0) + 1;
+          progress('crosswalk');
+          toast(`🟢 Green! ${stayed.map((d2) => d2.name).join(' & ')} waited perfectly ✋ +🪙 ${n}`);
+        }
+      }
+    }
+    // the chip shows the lights of the crossing you are at (there is no countdown: watch the lights)
+    const at = near && nd < 3 ? near : null;
+    const green = !!at && at.state === 'walk';
+    const prev = quirk.light ? quirk.light.green : null;
+    quirk.light = at ? { green, X: at } : null;
+    if ((quirk.light ? green : null) !== prev || (!!quirk.light) !== !!quirk.lightShown) { quirk.lightShown = !!quirk.light; updateLocChip(); }
+    if (!at) { quirk.warned = false; dogs.forEach((d2) => { if (d2.state === 'stay') d2.setState('follow'); }); }
+    const inside = at && pp.x > at.x0 && pp.x < at.x1 && pp.z > at.z0 && pp.z < at.z1;
+    const ready = dogs.some((d2) => d2.onLeash() && d2.state !== 'stay');
+    const want = at && !green && !inside && ready && mode === 'normal' ? 'stay' : null;
+    if (at && !green && !inside && !quirk.warned && nd < 0.8) { quirk.warned = true; toast('Red light! Wait for green, and tap Stay so your dog waits nicely'); }
+    // cars and the tram keep to their lanes, stop at red and queue behind each other
+    for (const c of q.cars) {
+      const a = c.a, na = a + c.dir * c.speed * dt, front = (v) => v + c.dir * (c.len || 0.9);
+      let stop = q.crossings.some((X) => {
+        if (X.street !== c.street || (X.state === 'drive' && !(X.hold > 2.5))) return false;
+        const lo = (X.axis === 'x' ? X.x0 : X.z0) - 0.6, hi = (X.axis === 'x' ? X.x1 : X.z1) + 0.6, f0 = front(a), f1 = front(na);
+        return !(f0 > lo && f0 < hi) && f1 > lo && f1 < hi;
+      });
+      if (!stop) stop = q.cars.some((o) => o !== c && o.street === c.street && o.dir === c.dir && Math.abs(o.c - c.c) < 0.5 && (o.a - a) * c.dir > 0 && (o.a - a) * c.dir < 1.4 + (c.len || 0.9) + (o.len || 0.9));
+      if (!stop) { c.a = na > c.hi ? c.lo : na < c.lo ? c.hi : na; if (c.axis === 'x') c.g.position.x = c.a; else c.g.position.z = c.a; }
+    }
+    return want;
+  }
   function updateOldTown(dt, q, pp) {
+    if (q.crossings) return updateTownRest(dt, q, pp, updateCrossings(dt, q, pp));
+    return updateTownRest(dt, q, pp, updateOldLights(dt, q, pp));
+  }
+  function updateOldLights(dt, q, pp) {
     const L = quirk.light;
     L.t -= dt;
     if (L.t <= 0) {
@@ -10562,6 +10630,9 @@
       if (!stop) stop = q.cars.some((o) => o !== c && o.dir === c.dir && (o.g.position.x - x) * c.dir > 0 && (o.g.position.x - x) * c.dir < 1.4 + (c.len || 0.9) + (o.len || 0.9));
       if (!stop) c.g.position.x = nx > 36 ? -36 : nx < -36 ? 36 : nx;
     }
+    return want;
+  }
+  function updateTownRest(dt, q, pp, want) {
     // pigeons flutter off when someone comes close
     const P = q.plaza;
     for (const p of q.pigeons) {
@@ -10579,10 +10650,11 @@
         p.fly -= dt;
         const dx = p.to.x - g.position.x, dz = p.to.z - g.position.z, dd = Math.hypot(dx, dz);
         if (dd > 0.05) { const st = Math.min(dd, 3 * dt); g.position.x += (dx / dd) * st; g.position.z += (dz / dd) * st; g.rotation.y = Math.atan2(dx, dz); }
-        g.position.y = p.fly > 0.6 ? Math.min(1.8, g.position.y + dt * 3) : Math.max(0, g.position.y - dt * 3);
+        const py0 = p.y || 0;
+        g.position.y = p.fly > 0.6 ? Math.min(py0 + 1.8, g.position.y + dt * 3) : Math.max(py0, g.position.y - dt * 3);
         g.rotation.x = 0;
       } else {
-        g.position.y = 0;
+        g.position.y = p.y || 0;
         g.rotation.x = Math.max(0, Math.sin(p.t * 6)) * 0.35;
       }
     }
