@@ -7104,12 +7104,13 @@ vec3 ppSky(vec3 dir, int q) {
       puddles: [[-28, 4], [-40, 16], [14, 0], [24, 12], [10, -8], [-8, 20], [48, -18], [-24, -38]],
       sniff: [[-24, 18, 'planter'], [-46, 2, 'hydrant'], [8, 22, 'lamppost'], [30, 18, 'hydrant'], [10, -11, 'planter'], [-8, -10, 'lamppost'], [44, -6, 'hydrant'],
         [12, -38, 'planter'], [40, -38, 'lamppost'], [-10, -37, 'hydrant'], [-34, -40, 'planter'], [-50, -56, 'planter'], [26, -26.8, 'hydrant']],
-      hiddenSpots: [[48.6, -18, 'harbour', 'planter', -1.8], [-22, -24, 'rooftops', 'planter'], [-45, -55, 'castle', 'hydrant'], [-36, -23, 'courtyard', 'planter']],
+      hiddenSpots: [[48.6, -18, 'harbour', 'planter', -1.8], [-22, -24, 'rooftops', 'planter'], [-45, -55, 'castle', 'hydrant'], [-36, -23, 'courtyard', 'planter'], [32.5, -25.5, 'bridge', 'planter', -1.8]],
       secrets: [
         { id: 'harbour', under: true, name: 'The smugglers’ harbour', rects: [R(46, -24, 56, -15)], hint: 'Down on the towpath by the Gerbergasse there is a low arch in the wall. The old ropemakers swore boats once came right in under the houses.' },
         { id: 'rooftops', high: true, name: 'The rooftop gardens', rects: [R(-34, -30, -20.5, -22)], hint: 'In a courtyard behind the town hall street, a stair climbs to the roofs. People up there grow tomatoes and keep pigeons, and there is a little bridge over the alley.' },
         { id: 'castle', high: true, name: 'The castle ruin', rects: [R(-56, -70, -36, -52)], hint: 'The hill in the north-west has a ruined castle on top. Go up the long ramp, then the steps: the view from the top is the best in town.' },
         { id: 'courtyard', name: 'The ropemakers’ courtyard', rects: [R(-48, -30, -34, -20)], hint: 'One house on the town hall street has an archway right through it. There is a well in the courtyard behind, and a stair nobody uses.' },
+        { id: 'bridge', under: true, name: 'Under the footbridge', rects: [R(30, -28, 33, -25)], hint: 'Walk the towpath east from the café steps. Under the second little footbridge the boatmen left something behind, out of the rain.' },
       ],
       meet: [['the fountain', -31.4, 13.6], ['the canal towpath', 12, -26.8], ['Café Pfote', 14, -11.6], ['the castle', -46, -55, 'castle'], ['the ropemakers’ courtyard', -42, -24, 'courtyard']],
       trickSpots: [
