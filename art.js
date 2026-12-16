@@ -6079,7 +6079,7 @@ vec3 ppSky(vec3 dir, int q) {
   // shops you walk into, passages under the ground. Two plans while we choose (?town=a, ?town=b); the old
   // town stays the default until one is picked.
   // ===================================================================
-  const TOWN_PLAN = (() => { try { const m = /[?&]town=(a|b|old)\b/.exec(location.search); if (m) return m[1]; } catch (e) { /* no url */ } return 'old'; })();
+  const TOWN_PLAN = (() => { try { const m = /[?&]town=(a|b|old)\b/.exec(location.search); if (m) return m[1]; } catch (e) { /* no url */ } return 'a'; })();
   const AMBER = new THREE.MeshLambertMaterial({ color: '#ffc94d', emissive: '#ffab00', emissiveIntensity: 0.9 });
   const TWR = (x0, z0, x1, z1) => ({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1) });
   // a row of townhouses along one side of a street: cut into houses of 4 to 7 cells, facing the street
