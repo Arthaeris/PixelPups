@@ -2491,6 +2491,16 @@
   // the park's meeting spots follow whichever plan the park is built from
   if (ART.parkMeet) D.MEET_SPOTS.park = ART.parkMeet;
   if (ART.townMeet) D.MEET_SPOTS.oldtown = ART.townMeet;
+  if (ART.wildMeet) for (const [l, m] of Object.entries(ART.wildMeet)) D.MEET_SPOTS[l] = m;
+  // a redesigned Tournament Grounds puts the agility rings somewhere else: move each ring, its obstacles and its start
+  if (ART.wildCourses) for (const [id, c] of Object.entries(ART.wildCourses)) {
+    const C = D.COURSES[id];
+    if (!C) continue;
+    const dx = c.x - C.x, dz = c.z - C.z;
+    C.x = c.x; C.z = c.z;
+    C.list = C.list.map(([k, x, z, r]) => [k, Math.round((x + dx) * 100) / 100, Math.round((z + dz) * 100) / 100, r]);
+    C.start = [C.start[0] + dx, C.start[1] + dz];
+  }
   const LOC = () => D.LOCATIONS[loc] || VLOC[loc] || D.LOCATIONS.park;
   const inPond = (x, z, m = 0) => S.ponds.some((p) => x > p.x0 - m && x < p.x1 + m && z > p.z0 - m && z < p.z1 + m);
   const onPath = (x, z) => S.onPath(x, z);
@@ -2932,7 +2942,7 @@
   const pTrail = [];
   function recordTrail() {
     const p = player.root.position, l = pTrail[pTrail.length - 1];
-    if (!l || Math.hypot(p.x - l.x, p.z - l.z) > 0.7) { pTrail.push({ x: p.x, z: p.z, y: p.y }); if (pTrail.length > 160) pTrail.shift(); }
+    if (!l || Math.hypot(p.x - l.x, p.z - l.z) > 0.7) { pTrail.push({ x: p.x, z: p.z, y: p.y, n: (l ? l.n || 0 : 0) + 1 }); if (pTrail.length > 160) pTrail.shift(); }
   }
   function lineClear(ax, az, bx, bz, ay) {
     const dx = bx - ax, dz = bz - az, d = Math.hypot(dx, dz);
@@ -4065,7 +4075,10 @@
         if (N.ctt <= 0 || !N.crumb || Math.hypot(N.crumb.x - pos.x, N.crumb.z - pos.z) < 0.45) {
           N.ctt = 0.3;
           N.crumb = null;
-          for (let k = pTrail.length - 1, n = 0; k >= 0 && n < 45; k -= 2, n++) {
+          // never back down the trail: only crumbs ahead of the one the dog is standing nearest to
+          let kn = -1, bd = 2.5;
+          for (let k = pTrail.length - 1; k >= Math.max(0, pTrail.length - 120); k--) { const c = pTrail[k], e = Math.hypot(c.x - pos.x, c.z - pos.z); if (e < bd && Math.abs(c.y - pos.y) < 1.2) { bd = e; kn = k; } }
+          for (let k = pTrail.length - 1, n = 0; k > kn && n < 45; k -= 2, n++) {
             const c = pTrail[k];
             if (Math.hypot(c.x - pos.x, c.z - pos.z) > 15 || Math.abs(c.y - pos.y) > 6) continue;
             if (lineClear(pos.x, pos.z, c.x, c.z, pos.y)) { N.crumb = c; break; }
@@ -4584,16 +4597,22 @@
       // on hills the leash goes round corners: a dog walking the long way up the slope gets some slack
       const LC = this.leashCheck || (this.leashCheck = { t: 0, clear: true, best: Infinity, lag: 0 });
       LC.t -= dt;
-      if (LC.t <= 0 || d > 3.4) { LC.clear = !terrainOn() || lineClear(pp.x, pp.z, pos.x, pos.z, pp.y); LC.t = 0.15; }
+      const roomy = S && S.range && place === 'park';
+      if (LC.t <= 0 || d > 3.4) {
+        LC.clear = !terrainOn() || lineClear(pp.x, pp.z, pos.x, pos.z, pp.y); LC.t = 0.15;
+        // how far along your trail the dog has got (on switchbacks it walks away from you for a while, and that's fine)
+        LC.k = -1;
+        if (!LC.clear && roomy) { let bd = 2.5; for (let k = pTrail.length - 1; k >= 0; k--) { const c = pTrail[k], e = Math.hypot(c.x - pos.x, c.z - pos.z); if (e < bd && Math.abs(c.y - pos.y) < 1.2) { bd = e; LC.k = c.n || 0; } } }
+      }
       const clear = LC.clear;
       // making headway on the way round (your trail, a path)? plenty of slack. Not getting closer for a while? catch up.
-      if (!clear && d < LC.best - 0.4) { LC.best = d; LC.lag = 0; } else if (!clear) LC.lag += dt; else { LC.best = Infinity; LC.lag = 0; }
-      const roomy = S && S.range && place === 'park';
+      if (!clear && (d < LC.best - 0.4 || LC.k > (LC.bestK ?? -1) + 1)) { LC.best = Math.min(LC.best, d); if (LC.k > (LC.bestK ?? -1)) LC.bestK = LC.k; LC.lag = 0; } else if (!clear) LC.lag += dt; else { LC.best = Infinity; LC.bestK = -1; LC.lag = 0; }
       const L = clear ? 3.2 : roomy ? (LC.lag > 3.5 ? 6 : 18) : 7;
       if (d > L) {
         if (clear) {
           // a dog that was a long way back is reeled in quickly but smoothly, never snapped to your side
-          const pull = d - L > 8 ? d - L : Math.min(d - L, Math.max(dt * 7, 0.02));
+          // (the further back, the faster it runs, but it always runs: no jumping to your side)
+          const pull = Math.min(d - L, Math.max(dt * (6 + (d - L) * 1.2), 0.02));
           const nd = d - pull;
           pos.x = pp.x + (dx / d) * nd;
           pos.z = pp.z + (dz / d) * nd;
@@ -4603,7 +4622,7 @@
           pos.set(pp.x - Math.sin(f) * 0.9, pp.y, pp.z - Math.cos(f) * 0.9);
           if (isSolid(pos.x, pos.z, pp.y) || !lineClear(pp.x, pp.z, pos.x, pos.z, pp.y)) pos.set(pp.x, pp.y, pp.z);
           if (this.nav) { this.nav.path = null; this.nav.crumb = null; }
-          LC.best = Infinity; LC.lag = 0;
+          LC.best = Infinity; LC.bestK = -1; LC.lag = 0;
         }
         this.face = Math.atan2(-dx, -dz);
         this.moving = true;
@@ -5352,7 +5371,7 @@
     for (const m of tspots.markers) if (m.parent) m.parent.remove(m);
     tspots.markers = [];
     tspots.walkUsed = new Set();
-    tspots.list = place === 'park' && S ? [...(S.trickSpots && (loc === 'park' || S.townPlan) ? [] : TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
+    tspots.list = place === 'park' && S ? [...(S.trickSpots && (loc === 'park' || S.townPlan || S.wildPlan) ? [] : TRICK_SPOTS[loc] || []), ...(S.trickSpots || [])].filter((sp) => !S.inside || S.inside(sp.x, sp.z) || sp.gate) : [];
     for (const sp of tspots.list) {
       const g = new THREE.Group();
       const T = ALL_TRICKS[sp.trick];
@@ -10785,8 +10804,8 @@
         g.position.x += (dx / dd) * st;
         g.position.z += (dz / dd) * st;
         g.rotation.y = Math.atan2(dx, dz);
-        g.position.y = Math.abs(Math.sin(s.t * 12)) * 0.07;
-      } else g.position.y = 0;
+        g.position.y = (s.tree.y || 0) + Math.abs(Math.sin(s.t * 12)) * 0.07;
+      } else g.position.y = s.tree.y || 0;
       // zoomies dogs off the leash give chase
       for (const d of dogs) {
         if (d.offLeash && d.state === 'roam' && d.flag('zooms') && flatDist(d.root.position, g.position) < 6 && Math.random() < dt) { d.roamTarget = g.position.clone(); d.roamTimer = 2.5; }
@@ -10803,12 +10822,12 @@
     } else if (s.state === 'up') {
       g.position.y += dt * 2.5;
       g.rotation.x = -Math.PI / 2;
-      if (g.position.y > 2.4) { g.visible = false; s.state = 'hidden'; s.hideT = rand(8, 14); }
+      if (g.position.y > (s.tree.y || 0) + 2.4) { g.visible = false; s.state = 'hidden'; s.hideT = rand(8, 14); }
     } else if (s.state === 'hidden') {
       s.hideT -= dt;
       if (s.hideT <= 0 && !dogNear) {
         g.visible = true;
-        g.position.set(s.tree.x + 0.6, 0, s.tree.z + 0.5);
+        g.position.set(s.tree.x + 0.6, s.tree.y || 0, s.tree.z + 0.5);
         g.rotation.x = 0;
         s.state = 'ground';
         s.target = null;
@@ -10833,15 +10852,15 @@
     // caught by the rising tide? you can always wade back to the beach
     q.wading = false;
     const inCave = S.secrets && S.secrets.some((x) => x.tide && x.rects.some((t) => inRectXZ(t, pp.x, pp.z)));
-    q.wading = (pp.z < edge && pp.x < 21 && S.solid(pp.x, pp.z)) || (inCave && !strip);
+    q.wading = (pp.z < edge && !(q.dryAt ? q.dryAt(pp.x, pp.z) : pp.x >= 21) && S.solid(pp.x, pp.z)) || (inCave && !strip);
     ART.M.sea.emissiveIntensity = 0.1 + nightLevel * 0.6;
     for (const c of q.crabs) {
       c.t += dt;
       const g = c.g;
       if (c.hide > 0) {
         c.hide -= dt;
-        g.position.y = Math.max(-0.3, g.position.y - dt);
-        if (c.hide <= 0) g.position.y = 0;
+        g.position.y = Math.max((c.home.y || 0) - 0.3, g.position.y - dt);
+        if (c.hide <= 0) g.position.y = c.home.y || 0;
         continue;
       }
       g.position.x = c.home.x + Math.sin(c.t * 0.6) * 1.8;
@@ -10872,11 +10891,14 @@
         else {
           g.position.x += (dx / dd) * 0.45 * dt;
           g.position.z += (dz / dd) * 0.45 * dt;
+          if (q.pasture) g.position.y = S.height(g.position.x, g.position.z);
           g.rotation.y = angleLerp(g.rotation.y, Math.atan2(dx, dz), damp(0.05, dt));
         }
       } else if (c.t <= 0) {
         for (let k = 0; k < 10; k++) {
-          const x = rand(-9, 9), z = rand(-9, 9);
+          const P = q.pasture, x = P ? rand(P.x0, P.x1) : rand(-9, 9), z = P ? rand(P.z0, P.z1) : rand(-9, 9);
+          // on a plan's pasture: only where a cow can walk to in a straight line, over gentle ground
+          if (P && (!S.inside(x, z) || isSolid(x, z) || Math.abs(S.height(x, z) - g.position.y) > 1.2 || (S.onPath && S.onPath(x, z)))) continue;
           if (inPond(x, z, 1.5) || Math.hypot(x - pp.x, z - pp.z) < 2.5 || sniffSpots.some((s) => flatDist(s.pos, { x, z }) < 1.6)) continue;
           if (q.cows.some((o) => o !== c && Math.hypot(o.g.position.x - x, o.g.position.z - z) < 2.2)) continue;
           c.target = new V3(x, 0, z);
@@ -10927,7 +10949,7 @@
       p[0] += wind * dt;
       p[3] += dt;
       if (p[0] > 15) p[0] = -15;
-      pm4.makeTranslation(pp.x + p[0], p[1] + Math.sin(p[3] * 2) * 0.3, pp.z + p[2]);
+      pm4.makeTranslation(pp.x + p[0], pp.y + p[1] + Math.sin(p[3] * 2) * 0.3, pp.z + p[2]);
       P.mesh.setMatrixAt(i, pm4);
     });
     P.mesh.instanceMatrix.needsUpdate = true;
@@ -11016,8 +11038,40 @@
     dogs.forEach((d) => { if (!d.offLeash) { d.dropSpot(); d.onArrive = null; d.setState('sit', 9); } });
     toast('🛷 Up the hill… and down we go!');
   }
+  // a run that winds down a real hill (a plan's sled path): ride along it at the ground's height
+  function updateSledPath(dt, L) {
+    const s = quirk.sled, P = L.path;
+    if (!L.cum) { L.cum = [0]; for (let k = 1; k < P.length; k++) L.cum.push(L.cum[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1])); }
+    const tot = L.cum[L.cum.length - 1];
+    s.t += dt / (L.dur || Math.max(3, tot / 9));
+    const t = Math.min(1, s.t), e = t * t * (3 - 2 * t) * 0.35 + Math.pow(t, 1.3) * 0.65;
+    const at = (u) => { const d = clamp(u, 0, 1) * tot; let k = 1; while (k < L.cum.length - 1 && L.cum[k] < d) k++; const f = (d - L.cum[k - 1]) / (L.cum[k] - L.cum[k - 1] || 1); return [P[k - 1][0] + (P[k][0] - P[k - 1][0]) * f, P[k - 1][1] + (P[k][1] - P[k - 1][1]) * f]; };
+    const [x, z] = at(e), [nx, nz] = at(e + 0.01), y = S.height(x, z), face = Math.atan2(nx - x, nz - z);
+    player.root.position.set(x, y + 0.12, z);
+    player.root.rotation.y = player.face = face;
+    L.mesh.position.set(x, y, z); L.mesh.rotation.y = face;
+    let i = 0;
+    for (const d of dogs) {
+      if (d.offLeash) continue;
+      const [bx, bz] = at(e - (0.5 + Math.floor(i / 2) * 0.45) / tot), side = i % 2 ? 0.32 : -0.32;
+      d.root.position.set(bx + Math.cos(face) * side, S.height(bx, bz) + 0.08, bz - Math.sin(face) * side);
+      d.root.rotation.y = d.face = face;
+      i++;
+    }
+    if (Math.random() < dt * 8) spawnEmoji('❄️', new V3(x + rand(-0.5, 0.5), y + 0.2, z), { size: 0.3, life: 0.6, vy: 0.3 });
+    if (t < 1) return;
+    quirk.sled = null;
+    player.root.position.y = S.height(x, z);
+    L.mesh.position.set(L.pad.x, S.height(L.pad.x, L.pad.z), L.pad.z);
+    dogs.forEach((d) => { d.root.position.y = S.height(d.root.position.x, d.root.position.z); if (!d.offLeash) { d.happy = Math.min(100, d.happy + 8); d.setState('happy', 1.2); } });
+    state.stats.sleds = (state.stats.sleds || 0) + 1;
+    addCoins(D.SLED_COINS, player.root.position);
+    progress('sled');
+    toast('🛷 Wheee! The dogs want to go again');
+  }
   function updateSled(dt, q) {
     const s = quirk.sled, L = q.sled;
+    if (L.path) { updateSledPath(dt, L); return; }
     s.t += dt / 2.8;
     const t = Math.min(1, s.t), e = Math.pow(t, 1.5);
     const z = lerp(L.z0, L.z1, e), y = sledHeight(L, z);
@@ -11139,7 +11193,7 @@
   const FAIRY_LINES = ['Hello, little paws! ✨', 'The stone dogs long to look at the glowing orb 👀', 'Tap a statue to turn it 🔄', 'Catch the floating toys before they drift off!',
     'On the moon, balls fly sooo high 🌕', 'Caves echo when dogs speak 💬', 'The carnival only opens in the evening 🎡', 'They say moonstones can fuel a rocket 🚀'];
   function updateFairy(dt, q, pp) {
-    q.orb.mesh.position.y = 1.4 + Math.sin(quirk.t * 2) * 0.12;
+    q.orb.mesh.position.y = (q.orb.y || 0) + 1.4 + Math.sin(quirk.t * 2) * 0.12;
     q.orb.mesh.rotation.y += dt;
     ART.M.orb.emissiveIntensity = quirk.solved ? 1.2 : 0.5 + Math.sin(quirk.t * 3) * 0.15;
     for (const s of q.statues) s.group.rotation.y = angleLerp(s.group.rotation.y, s.rot * Math.PI / 2, damp(0.002, dt));
@@ -11151,7 +11205,7 @@
     for (const f of q.floaters) {
       if (f.away > 0) { f.away -= dt; if (f.away <= 0) f.g.visible = true; continue; }
       f.a += f.sp * dt;
-      f.g.position.set(Math.sin(f.a) * f.rad, 1.3 + Math.sin(quirk.t * 2 + f.ph) * 0.3, Math.cos(f.a) * f.rad);
+      f.g.position.set((f.cx || 0) + Math.sin(f.a) * f.rad, (f.cy || 0) + 1.3 + Math.sin(quirk.t * 2 + f.ph) * 0.3, (f.cz || 0) + Math.cos(f.a) * f.rad);
       f.g.rotation.y += dt;
       const who = flatDist(pp, f.g.position) < 1.2 ? null : dogs.find((d) => flatDist(d.root.position, f.g.position) < 1.2);
       if (who || flatDist(pp, f.g.position) < 1.2) catchFloater(f, who);
@@ -11167,7 +11221,7 @@
     const M = q.motes;
     M.data.forEach((p, i) => {
       p[3] += dt;
-      pm4.makeTranslation(pp.x + p[0] + Math.sin(p[3] * 0.5) * 0.8, p[1] + Math.sin(p[3]) * 0.3, pp.z + p[2] + Math.cos(p[3] * 0.4) * 0.8);
+      pm4.makeTranslation(pp.x + p[0] + Math.sin(p[3] * 0.5) * 0.8, pp.y + p[1] + Math.sin(p[3]) * 0.3, pp.z + p[2] + Math.cos(p[3] * 0.4) * 0.8);
       M.mesh.setMatrixAt(i, pm4);
     });
     M.mesh.instanceMatrix.needsUpdate = true;
@@ -11206,7 +11260,22 @@
 
   // ----- Moon Base -----
   function updateMoon(dt, q, pp) {
-    const R = q.rover, side = 8.5, per = side * 8;
+    const R = q.rover;
+    if (R.path) {
+      // a plan's rover drives round its own loop, over the ground
+      const P = R.path;
+      if (!R.cum) { R.cum = [0]; for (let k = 1; k <= P.length; k++) { const a = P[k - 1], b = P[k % P.length]; R.cum.push(R.cum[k - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); } }
+      const tot = R.cum[R.cum.length - 1];
+      R.t = (R.t + dt * 1.1) % tot;
+      let k = 1; while (k < R.cum.length - 1 && R.cum[k] < R.t) k++;
+      const a = P[k - 1], b = P[k % P.length], f = (R.t - R.cum[k - 1]) / (R.cum[k] - R.cum[k - 1] || 1);
+      const x = a[0] + (b[0] - a[0]) * f, z = a[1] + (b[1] - a[1]) * f;
+      R.g.position.set(x, S.height(x, z), z);
+      R.g.rotation.y = angleLerp(R.g.rotation.y, Math.atan2(b[0] - a[0], b[1] - a[1]) - Math.PI / 2, damp(0.01, dt));
+      R.col.x = x; R.col.z = z;
+      return;
+    }
+    const side = 8.5, per = side * 8;
     R.t = (R.t + dt * 1.1) % per;
     const u = R.t, seg = Math.floor(u / (side * 2)), v = (u % (side * 2)) - side;
     const [x, z, ry] = seg === 0 ? [v, -side, Math.PI / 2] : seg === 1 ? [side, v, 0] : seg === 2 ? [-v, side, -Math.PI / 2] : [-side, -v, Math.PI];

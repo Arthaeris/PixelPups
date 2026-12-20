@@ -9134,12 +9134,3710 @@ vec3 ppSky(vec3 dir, int q) {
     return h.out();
   }
 
+  // ====== Wild places (begin) ======
+  // ---------- helpers the wild plans share (no drawing here: pure numbers) ----------
+  const WR = (x0, z0, x1, z1) => ({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1) });
+  const wLen = (pts) => { let s = 0; for (let k = 1; k < pts.length; k++) s += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]); return s; };
+  // heights along a path that climbs evenly from h0 to h1 (by length)
+  const wClimb = (pts, h0, h1) => { const tot = wLen(pts) || 1; let s = 0; return pts.map((p, k) => { if (k) s += Math.hypot(p[0] - pts[k - 1][0], p[1] - pts[k - 1][1]); return h0 + (h1 - h0) * (s / tot); }); };
+  // heights by stretches: marks = [[index, height], ...]; in between it climbs evenly by length
+  const wStretch = (pts, marks) => {
+    const cum = [0]; for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    const hs = new Array(pts.length);
+    for (let m = 0; m < marks.length - 1; m++) { const [a, ha] = marks[m], [b, hb] = marks[m + 1]; for (let k = a; k <= b; k++) hs[k] = ha + (hb - ha) * ((cum[k] - cum[a]) / (cum[b] - cum[a] || 1)); }
+    return hs;
+  };
+  // a cone of a mountain: height at a point, and the radius at which it reaches a height
+  const wCone = (cx, cz, R, peak, foot = 0) => ({ cx, cz, R, peak, foot, h: (x, z) => { const t = 1 - Math.hypot(x - cx, z - cz) / R; return t <= 0 ? 0 : foot + (peak - foot) * t; }, rAt: (h) => R * (1 - (h - foot) / (peak - foot)) });
+  // a trail that zig-zags up a cone: legs run along the slope between two angles, climbing `rise` each
+  // (angles: x = cx + cos(a) * r, z = cz + sin(a) * r; +PI/2 faces south, towards the gate)
+  const wSwitchbacks = (C, h0, legs, aA, aB, step = 3) => {
+    const pts = [], hs = [];
+    let h = h0, from = aA, to = aB;
+    for (const rise of legs) {
+      const r0 = C.rAt(h), r1 = C.rAt(h + rise), n = Math.max(3, Math.round((Math.abs(to - from) * (r0 + r1) / 2) / step));
+      for (let k = (pts.length ? 1 : 0); k <= n; k++) {
+        const t = k / n, a = from + (to - from) * t, r = r0 + (r1 - r0) * t;
+        pts.push([+(C.cx + Math.cos(a) * r).toFixed(2), +(C.cz + Math.sin(a) * r).toFixed(2)]); hs.push(h + rise * t);
+      }
+      h += rise; [from, to] = [to, from];
+    }
+    return { pts, hs };
+  };
+
+  function wildLand(P) {
+    const NZ = pkNoise(P.seed || 3);
+    const { X0, X1, Z0, Z1 } = P;
+    const W = X1 - X0, Hh = Z1 - Z0;
+    const idx = (i, j) => (i - X0) * Hh + (j - Z0);
+    const okIJ = (i, j) => i >= X0 && i < X1 && j >= Z0 && j < Z1;
+    const A = (v) => new Array(W * Hh).fill(v);
+    const inside = A(false), water = A(null), wkind = A(null), wlook = A(null), crag = A(false), wsteep = A(false), deck = A(null), h = A(0), up = A(null), kind = A(null), zone = A(null), tun = A(null), wall = A(null);
+    const each = (fn) => { for (let i = X0; i < X1; i++) for (let j = Z0; j < Z1; j++) fn(i, j, i + 0.5, j + 0.5, idx(i, j)); };
+    const q = (v, s = 0.25) => Math.round(v / s) * s;
+    const paths = (P.paths || []).map((p) => {
+      const pts = pkCurve(p.pts, !!p.closed, 0.35), o = Object.assign({}, p, { pts });
+      if (p.hs) {
+        // heights along the way: control point k sits at its share of the whole length
+        const raw0 = p.pts, rc = [0];
+        for (let k = 1; k < raw0.length; k++) rc.push(rc[k - 1] + Math.hypot(raw0[k][0] - raw0[k - 1][0], raw0[k][1] - raw0[k - 1][1]));
+        const cum = [0];
+        for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+        const tot = cum[cum.length - 1] || 1;
+        o.ph = cum.map((c) => {
+          const f = (c / tot) * rc[rc.length - 1];
+          for (let k = 1; k < rc.length; k++) if (f <= rc[k] + 1e-9) { const u = (f - rc[k - 1]) / (rc[k] - rc[k - 1] || 1); return p.hs[k - 1] + (p.hs[k] - p.hs[k - 1]) * u; }
+          return p.hs[p.hs.length - 1];
+        });
+      }
+      return o;
+    });
+    const pathH = (n) => { const p = paths[n.line]; return p.ph[n.k] + (p.ph[Math.min(n.k + 1, p.ph.length - 1)] - p.ph[n.k]) * n.t; };
+    const creeks = (P.creeks || []).map((c) => Object.assign({}, c, { pts: pkCurve(c.pts, false, 0.3) }));
+    const walls = (P.walls || []).map((w) => Object.assign({}, w, { pts: w.pts }));
+    const nearPath = pkIndex(paths);
+    const nearCreek = pkIndex(creeks);
+    // 1. where the park is: inside the outline, minus inner hedges and walls (with their gaps)
+    each((i, j, x, z, k) => {
+      if (!inPoly(P.outline, x, z)) return;
+      inside[k] = true;
+      for (const w of walls) {
+        let d = Infinity;
+        for (let s = 0; s < w.pts.length - 1; s++) d = Math.min(d, pkSeg(x, z, w.pts[s][0], w.pts[s][1], w.pts[s + 1][0], w.pts[s + 1][1]));
+        if (d < 0.55 && !(w.gaps || []).some(([gx, gz, gr]) => Math.hypot(x - gx, z - gz) < gr)) { inside[k] = false; wall[k] = w.look || 'hedge'; }
+      }
+      for (const zn of P.zones || []) if (pkIn(zn, x, z)) zone[k] = zn.id;
+    });
+    // 2. water: lakes and the creek
+    each((i, j, x, z, k) => {
+      if (!inside[k]) return;
+      for (const lk of P.lakes || []) if ((lk.fn ? lk.fn(x, z) : pkIn(lk, x, z)) && !(lk.islands || []).some((c) => Math.hypot(x - c.x, z - c.z) < c.r)) { water[k] = lk.level; wkind[k] = lk.id || 'lake'; wlook[k] = lk.look || 'water'; if (lk.steepBanks) wsteep[k] = true; }
+      if (water[k] === null) { const c = nearCreek(x, z, 2); if (c && c.d < creeks[c.line].w / 2) { water[k] = 0; wkind[k] = 'creek'; } }
+    });
+    const isW = (i, j) => okIJ(i, j) && water[idx(i, j)] !== null;
+    const wd = A(99);
+    each((i, j, x, z, k) => { if (water[k] !== null) wd[k] = 0; });
+    for (let pass = 0; pass < 7; pass++) each((i, j, x, z, k) => {
+      if (wd[k] === 0) return;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) if (okIJ(i + di, j + dj)) wd[k] = Math.min(wd[k], wd[idx(i + di, j + dj)] + (di && dj ? 1.4 : 1));
+    });
+    // 3. the shape of the land
+    const bump = (x, z, b) => { const d = Math.hypot((x - b.x) / (b.rx || b.r), (z - b.z) / (b.rz || b.r)); return d >= 1 ? 0 : b.h * (0.5 + 0.5 * Math.cos(Math.PI * d)); };
+    const plats = P.plateaus || [];
+    const platH = (pl, x, z) => {
+      if (!inPoly(pl.poly, x, z)) return null;
+      const d = pkPolyDist(pl.poly, x, z, pl.cliff);
+      // gentle sides: a long even slope (never more than a quarter step per cell)
+      const t = clamp(d / pl.rim, 0, 1);
+      const f = pl.smooth ? t * t * (3 - 2 * t) : t < 1 ? t * (0.92 + 0.08 * t) : 1;
+      return (pl.base || 0) + (pl.h - (pl.base || 0)) * f + (pl.top ? pl.top * f * NZ.fbm(x / 9 + 40, z / 9, 2) : 0);
+    };
+    const raw = (x, z) => {
+      let v = P.ground ? P.ground(x, z, NZ) : 0;
+      for (const pl of plats) { const ph = platH(pl, x, z); if (ph !== null) v = pl.sink ? Math.min(v, ph) : Math.max(v, ph); }
+      for (const b of P.hills || []) v += bump(x, z, b);
+      return v;
+    };
+    const RAW = A(0);
+    each((i, j, x, z, k) => { if (inside[k]) RAW[k] = raw(x, z); });
+    // paths keep level across: each bit takes the height of the path's middle
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      const n = nearPath(x, z, 4.5);
+      if (!n || paths[n.line].flatten === false) return;
+      const w = paths[n.line].w / 2, t = clamp((n.d - w - 0.3) / 2.2, 0, 1);
+      if (t >= 1) return;
+      const hc = paths[n.line].ph ? pathH(n) : raw(n.x, n.z);
+      RAW[k] = hc + (RAW[k] - hc) * t * t;
+    });
+    // flat bits (a plaza, a playground, the top of the lookout)
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      for (const f of P.flats || []) {
+        if (pkIn(f, x, z)) { RAW[k] = f.h; continue; }
+        if (!f.soft) continue;
+        const d = -pkDistIn(f, x, z);
+        if (d > 0 && d < f.soft) { const t = d / f.soft; RAW[k] = f.h + (RAW[k] - f.h) * t * t * (3 - 2 * t); }
+      }
+    });
+    // down to the water
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      const d = wd[k];
+      if (d > 3.5 || (P.steep && P.steep(x, z, RAW[k]))) return;
+      let lv = Infinity;
+      for (let a = -4; a <= 4; a++) for (let b = -4; b <= 4; b++) if (isW(i + a, j + b) && wkind[idx(i + a, j + b)] !== 'creek' && !wsteep[idx(i + a, j + b)]) lv = Math.min(lv, water[idx(i + a, j + b)]);
+      if (lv === Infinity) return;
+      RAW[k] = Math.max(lv + 0.22, Math.min(RAW[k], lv + 0.22 + (d - 1) * 0.25));
+    });
+    each((i, j, x, z, k) => { if (inside[k]) h[k] = q(RAW[k]); });
+    // a path can run in a gully: rock walls either side, rising above its tread (a gap between boulders, a ravine)
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      const n = nearPath(x, z, 8);
+      if (!n) return;
+      const p = paths[n.line];
+      if (!p.walls || n.d < p.w / 2 + 0.35 || n.d > p.w / 2 + (p.cut || 3)) return;
+      const hc = p.ph ? pathH(n) : RAW[k], wob = NZ.fbm(x / 3 + 11, z / 3, 2);
+      // only where the way is cut into (or built up from) the land around it
+      if (Math.abs(raw(x, z) - hc) < 0.8 && Math.abs(raw(n.x, n.z) - hc) < 0.8) return;
+      h[k] = q(Math.max(RAW[k], hc + p.walls * (0.75 + 0.35 * wob)));
+      crag[k] = true;
+    });
+    // steep ground (a mountain's flanks, a gorge's walls): drawn as it is, never walked on. The tread of a path stays walkable.
+    if (P.steep) each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null || !P.steep(x, z, RAW[k])) return;
+      const n = nearPath(x, z, 3);
+      if (n && n.d < paths[n.line].w / 2 + 0.35) return;
+      if ((P.flats || []).some((f) => pkIn(f, x, z)) || plats.some((pl) => inPoly(pl.poly, x, z))) return;
+      crag[k] = true;
+    });
+    // no step anywhere is more than a quarter, except where a plateau's rock face is meant to be
+    const cliffPair = (i, j, i2, j2) => {
+      const mx = (i + i2) / 2 + 0.5, mz = (j + j2) / 2 + 0.5;
+      for (const pl of plats) {
+        if (!pl.cliff || !pl.cliff.length) continue;
+        const a = inPoly(pl.poly, i + 0.5, j + 0.5), b = inPoly(pl.poly, i2 + 0.5, j2 + 0.5);
+        if (a === b) continue;
+        for (const e of pl.cliff) { const [ax, az] = pl.poly[e], [bx, bz] = pl.poly[(e + 1) % pl.poly.length]; if (pkSeg(mx, mz, ax, az, bx, bz) < 1.0) return true; }
+      }
+      return false;
+    };
+    const walkable = (i, j) => okIJ(i, j) && inside[idx(i, j)] && water[idx(i, j)] === null && !crag[idx(i, j)];
+    const cp = new Map();
+    const isCliff = (i, j, i2, j2) => { const key = (Math.min(i, i2) * 4096 + Math.min(j, j2)) * 2 + (i !== i2 ? 1 : 0); let v = cp.get(key); if (v === undefined) { v = cliffPair(i, j, i2, j2); cp.set(key, v); } return v; };
+    for (let pass = 0; pass < 80; pass++) {
+      let changed = 0;
+      each((i, j, x, z, k) => {
+        if (!walkable(i, j)) return;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const i2 = i + di, j2 = j + dj;
+          if (!walkable(i2, j2)) continue;
+          const o = h[idx(i2, j2)];
+          if (h[k] > o + 0.25 + 1e-6 && !isCliff(i, j, i2, j2)) { h[k] = o + 0.25; changed++; }
+        }
+      });
+      if (!changed) break;
+    }
+    // the creek runs a little below its banks, and only ever downhill
+    for (const [ci, c] of creeks.entries()) {
+      const cells = [];
+      each((i, j, x, z, k) => { if (wkind[k] !== 'creek') return; const n = nearCreek(x, z, 2); if (n && n.line === ci) cells.push([i, j, k, n.k + n.t]); });
+      cells.sort((a, b) => a[3] - b[3]);
+      let lvl = c.top !== undefined ? c.top : 3;
+      for (const [i, j, k] of cells) {
+        let bank = Infinity;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) if (walkable(i + di, j + dj)) bank = Math.min(bank, h[idx(i + di, j + dj)]);
+        if (bank !== Infinity) lvl = Math.min(lvl, q(bank - 0.32, 0.05));
+        lvl = Math.max(lvl, c.bottom !== undefined ? c.bottom : -0.72);
+        water[k] = lvl;
+      }
+    }
+    // tunnels and hollows under the ground: a sloping cut down, then a roof of earth (you can walk on top)
+    const tunnels = (P.tunnels || []).map((t) => {
+      const pts = pkCurve(t.pts, false, 0.25);
+      const cum = [0];
+      for (let s = 1; s < pts.length; s++) cum.push(cum[s - 1] + Math.hypot(pts[s][0] - pts[s - 1][0], pts[s][1] - pts[s - 1][1]));
+      const total = cum[cum.length - 1];
+      // floor along the way: the depth goes down a quarter per cell from each end that is open
+      const floorAt = (s) => {
+        const dIn = t.open0 === false ? Infinity : s, dOut = t.open1 === false ? Infinity : total - s;
+        const depth = Math.min(t.depth, Math.max(0, Math.min(dIn, dOut) - (t.lip || 1)) * 0.25);
+        return depth;
+      };
+      // or a floor given point by point (a passage that goes down under a hill and comes out lower down)
+      const raw0 = t.pts, rc = [0];
+      for (let k = 1; k < raw0.length; k++) rc.push(rc[k - 1] + Math.hypot(raw0[k][0] - raw0[k - 1][0], raw0[k][1] - raw0[k - 1][1]));
+      const floorsAt = (s) => { const f = (s / total) * rc[rc.length - 1]; for (let k = 1; k < rc.length; k++) if (f <= rc[k]) { const u = (f - rc[k - 1]) / (rc[k] - rc[k - 1] || 1); return t.floors[k - 1] + (t.floors[k] - t.floors[k - 1]) * u; } return t.floors[t.floors.length - 1]; };
+      return Object.assign({}, t, { pts, cum, total, floorAt, floorsAt, cells: [] });
+    });
+    const tIndex = pkIndex(tunnels);
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      let best = null;
+      const n = tIndex(x, z, 3);
+      if (n && n.d < tunnels[n.line].w / 2) {
+        const T = tunnels[n.line], s = T.cum[n.k] + (T.cum[n.k + 1] - T.cum[n.k]) * n.t;
+        best = { T, depth: T.floorAt(s), abs: T.floors ? T.floorsAt(s) : undefined };
+      }
+      for (const T of tunnels) for (const rm of T.rooms || []) { const a = Math.atan2(z - rm.z, x - rm.x), rr = rm.r * (1 + (rm.wob || 0) * NZ.fbm(Math.cos(a) * 1.4 + rm.x, Math.sin(a) * 1.4 + rm.z, 2)); if (Math.hypot((x - rm.x) / (rm.sx || 1), (z - rm.z) / (rm.sz || 1)) < rr) best = { T, depth: rm.depth !== undefined ? rm.depth : T.depth, abs: rm.floor }; }
+      if (!best) return;
+      const surf = h[k], base = best.T.base !== undefined ? best.T.base : (best.T.base0 = best.T.base0 !== undefined ? best.T.base0 : h[idx(Math.floor(best.T.pts[0][0]), Math.floor(best.T.pts[0][1]))]);
+      const fl = q(Math.min(surf, best.abs !== undefined ? best.abs : base - best.depth));
+      if (surf - fl < 0.01) return;
+      tun[k] = best.T.id;
+      best.T.cells.push([i, j]);
+      const arch = (best.T.arches || []).some((c) => Math.hypot(x - c.x, z - c.z) < c.r);
+      if (surf - fl >= (best.T.cover || 1.6) && (!best.T.open || arch)) { up[k] = surf; h[k] = fl; }
+      else h[k] = fl;
+    });
+    // a tunnel cut into steep ground is walkable inside
+    each((i, j, x, z, k) => { if (tun[k]) crag[k] = false; else if (crag[k]) { const n = tIndex(x, z, 3); if (n && n.d < tunnels[n.line].w / 2) crag[k] = false; } });
+    // pools at the bottom of a cut (under a waterfall)
+    for (const T of tunnels) for (const pl of T.pools || []) each((i, j, x, z, k) => { if (inside[k] && Math.hypot(x - pl.x, z - pl.z) < pl.r) { water[k] = pl.level; wkind[k] = 'pool'; tun[k] = null; } });
+    // decks: jetties, bridges, boardwalks and stepping stones
+    for (const dk of P.decks || []) {
+      each((i, j, x, z, k) => {
+        if (!inside[k] || !inRect(dk.rect, x, z)) return;
+        if (dk.kind !== 'boardwalk' && dk.kind !== 'float' && water[k] === null) return;
+        if (dk.kind === 'bridge') {
+          let bank = -Infinity;
+          const ax = dk.axis === 'x';
+          for (const s of [-4, -3, -2, -1, 1, 2, 3, 4]) { const ii = ax ? i + s : i, jj = ax ? j : j + s; if (walkable(ii, jj) && !deck[idx(ii, jj)]) bank = Math.max(bank, h[idx(ii, jj)]); }
+          h[k] = dk.h !== undefined ? dk.h : q((bank === -Infinity ? 0.5 : bank) + 0.15, 0.05);
+        } else if (dk.kind === 'stones') h[k] = (water[k] === null ? h[k] : water[k] + 0.18);
+        else h[k] = dk.h !== undefined ? dk.h : (water[k] !== null ? water[k] + 0.32 : h[k]);
+        deck[k] = dk.kind;
+        crag[k] = false;
+      });
+    }
+    // what the ground is made of
+    each((i, j, x, z, k) => {
+      if (!inside[k] || water[k] !== null) return;
+      if (P.kindAt) { const v = P.kindAt(x, z, zone[k]); if (v !== undefined) { kind[k] = v; return; } }
+      if (tun[k]) { const T = tunnels.find((t) => t.id === tun[k]); if (T && T.kind) { kind[k] = T.kind; return; } }
+      const n = nearPath(x, z, 2.6);
+      if (!n) return;
+      const p = paths[n.line];
+      if (n.d < p.w / 2) kind[k] = p.kind;
+      else if (p.edge !== false && n.d < p.w / 2 + 0.55) kind[k] = p.kind === 'dirt' ? 'dirtEdge' : p.kind === 'pave' ? 'gravelEdge' : 'gravelEdge';
+    });
+    const at = (arr, x, z) => { const i = Math.floor(x), j = Math.floor(z); return okIJ(i, j) ? arr[idx(i, j)] : null; };
+    return {
+      X0, X1, Z0, Z1, P, paths, creeks, tunnels, nearPath, nearCreek,
+      inside: (x, z) => !!at(inside, x, z), height: (x, z) => at(h, x, z) || 0, upper: (x, z) => { const u = at(up, x, z); return u === null ? at(h, x, z) || 0 : u; },
+      covered: (x, z) => at(up, x, z) !== null, water: (x, z) => at(water, x, z), wkind: (x, z) => at(wkind, x, z), deck: (x, z) => at(deck, x, z), kind: (x, z) => at(kind, x, z),
+      zone: (x, z) => at(zone, x, z), crag: (x, z) => !!at(crag, x, z), wlook: (x, z) => at(wlook, x, z), tunnel: (x, z) => at(tun, x, z), wall: (x, z) => at(wall, x, z),
+      waterDist: (x, z) => { const v = at(wd, x, z); return v === null ? 99 : v; }, cliffPair: isCliff, walkable,
+      cells: (fn) => each((i, j, x, z) => fn(i, j, x, z)),
+      plateauOf: (x, z) => plats.find((pl) => inPoly(pl.poly, x, z)) || null,
+    };
+  }
+
+  function buildWildPlan(root, plan) {
+    const L = wildLand(plan);
+    // ducks need a pond: the biggest open square of each ordinary lake (no void, glow, lava or tea)
+    const autoPonds = () => {
+      const by = {};
+      L.cells((i, j, x, z) => { const wk = L.wkind(x, z); if (!wk || wk === 'creek' || wk === 'pool' || L.wlook(x, z) !== 'water' || L.deck(x, z) || (i + j) % 2) return; (by[wk] = by[wk] || []).push([x, z]); });
+      const out = [];
+      for (const [wk, cells] of Object.entries(by)) {
+        const lv = L.water(cells[0][0], cells[0][1]);
+        const ok = (x, z) => L.wkind(x, z) === wk && !L.deck(x, z) && Math.abs(L.water(x, z) - lv) < 0.01;
+        let best = null;
+        for (const [x, z] of cells) {
+          let s = 0;
+          while (s < 6) { const n = s + 1; let all = true; for (let a = -n; a <= n && all; a++) for (const b of [-n, n]) if (!ok(x + a, z + b) || !ok(x + b, z + a)) { all = false; break; } if (!all) break; s = n; }
+          if (s >= 2 && (!best || s > best[2])) best = [x, z, s];
+        }
+        if (best) out.push({ x0: best[0] - best[2], x1: best[0] + best[2], z0: best[1] - best[2], z1: best[1] + best[2] });
+      }
+      return out;
+    };
+    const TH = plan.theme || {};
+    const colliders = [], spots = [];
+    const r = mulberry32(plan.seed || 11);
+    const SB = [];
+    const sb = (x, y, z, w, hh, d, col) => SB.push([x, y, z, w, hh, d, col]);
+    // tunnel rooms are plain cells; the roof over them fades while you are inside
+    const GW = plan.gateW || 2.5;
+    const roofDefs = L.tunnels.map((t) => ({ id: t.id, zone: [], under: t.cells.filter(([i, j]) => L.covered(i + 0.5, j + 0.5)).map(([i, j]) => ({ x0: i, x1: i + 1, z0: j, z1: j + 1 })), ceil: t.ceil || 1.55 }))
+      .filter((d) => d.under.length);
+    // a cave cut into a rock face uses the same: its roof is the hill above
+    const T = terrain({
+      walk: [plan.outline],
+      cellFn: (i, j) => L.inside(i + 0.5, j + 0.5) && (L.water(i + 0.5, j + 0.5) === null || !!L.deck(i + 0.5, j + 0.5)),
+      areas: [{ kind: 'fn', f: (i, j) => L.upper(i + 0.5, j + 0.5) }, { kind: 'fn', under: true, f: (i, j) => (L.covered(i + 0.5, j + 0.5) ? L.height(i + 0.5, j + 0.5) : undefined) }],
+      roofs: roofDefs,
+    });
+    const gy = (x, z) => T.height(x, z);
+    const gyUp = (x, z) => T.upper(x, z);
+    let lowMode = false;
+    const solid = (x0, z0, x1, z1, extra) => colliders.push(Object.assign({ x0: Math.min(x0, x1), x1: Math.max(x0, x1), z0: Math.min(z0, z1), z1: Math.max(z0, z1) }, lowMode ? { low: true } : {}, extra || {}));
+    const round = (x, z, rr) => colliders.push(lowMode ? { x, z, r: rr, low: true } : { x, z, r: rr });
+    const isHole = (x, z) => L.water(x, z) !== null && !L.deck(x, z);
+    // a free bit of grass: inside, off the paths, away from water, nothing under or over it
+    const free = (x, z, m = 1.0, wd = 1.5) => {
+      for (const [a, b] of [[0, 0], [m, 0], [-m, 0], [0, m], [0, -m]]) {
+        const px = x + a, pz = z + b;
+        if (!T.inside(px, pz) || L.kind(px, pz) || L.deck(px, pz) || L.tunnel(px, pz) || L.waterDist(px, pz) < wd) return false;
+      }
+      return true;
+    };
+    // ---------- the ground ----------
+    const PAL = plan.palette || TH;
+    const KC = {
+      pave: ['#cfc6b5', '#c6bcaa', '#d6cebf'], gravel: ['#dccba3', '#d4c39a', '#e1d1ab'], gravelEdge: ['#bccb8e', '#b2c587', '#c4cf96'],
+      dirt: ['#b0946e', '#a68a66', '#b89c77'], dirtEdge: ['#8fa66a', '#87a064', '#96ab70'], sand: ['#efdcab', '#e9d4a0', '#f3e3b6'],
+      deckstone: ['#d4cab9', '#cbc0ae', '#dcd3c4'], white: ['#e8e1d2', '#dfd7c7', '#ece6da'], bed: ['#7a5a44', '#71523e', '#80604a'],
+      cave: ['#7a5f45', '#6f563f', '#846a4f'], moss: ['#6f9a52', '#67924c', '#77a258'], boards: ['#a37a52', '#98704a', '#ab825a'],
+    };
+    Object.assign(KC, TH.kinds || {});
+    const vnoise = (x, z) => {
+      const i = Math.floor(x), j = Math.floor(z), fx = x - i, fz = z - j, u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
+      const a = hash2(i, j), b = hash2(i + 1, j), c = hash2(i, j + 1), d = hash2(i + 1, j + 1);
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    };
+    const mix = (c1, c2, t) => { const A = [1, 3, 5].map((k) => parseInt(c1.slice(k, k + 2), 16)), B = [1, 3, 5].map((k) => parseInt(c2.slice(k, k + 2), 16)); return '#' + A.map((v, k) => Math.round(v + (B[k] - v) * t).toString(16).padStart(2, '0')).join(''); };
+    const tone = (x, z, hh) => {
+      const j = hash2(x, z), pick3 = (a) => a[j < 0.34 ? 0 : j < 0.67 ? 1 : 2];
+      // tunnel floors are earth; the ground up top keeps its grass
+      if (TH.crag && L.crag(x, z)) return TH.crag(x, z, hh, j);
+      if (L.tunnel(x, z) && !L.kind(x, z) && Math.abs(hh - gy(x, z)) < 0.01 && hh < gyUp(x, z) - 0.5) return pick3(KC.cave);
+      if (L.tunnel(x, z) && !L.kind(x, z) && hh < gyUp(x, z) + 0.01 && !L.covered(x, z)) return pick3(KC.cave);
+      const k = L.kind(x, z);
+      if (k === 'pave' && plan.paveTone) { const v = plan.paveTone(x, z); if (v) return v; }
+      if (k) return pick3(KC[k] || KC.gravel);
+      const base = (plan.tint && plan.tint(x, z, hh, L.zone(x, z), vnoise(x / 5, z / 5))) || PAL.grass;
+      const nz = clamp(vnoise(x / 6.5, z / 6.5) * 0.7 + vnoise(x / 2.2 + 9, z / 2.2) * 0.3, 0, 1);
+      let c = mix(mix(base[1], base[2], nz), base[0], (j - 0.5) * 0.35 + 0.18);
+      // a touch lighter the higher you are, so the shape of the land reads from above
+      c = shade(c, 1 + clamp(hh, -1, 5) * (TH.lift ?? 0.022));
+      return c;
+    };
+    const roofs = drawTerrain(root, T, {
+      topA: PAL.grass[0], topB: PAL.grass[1], topC: PAL.grass[2], side: TH.side || '#6aa654', rock: TH.rock || '#a0968a', stair: TH.stair || '#cfc5b3', stairSide: TH.stairSide || '#b9ae9c', outside: PAL.outside || '#5f9c4c',
+      outer: { h: TH.outerH || 0, b: PAL.outsideB || '#64a250', rock: TH.outerRock || '#8a6a48', margin: TH.margin ?? 14 }, tone,
+      skip: (x, z) => !!L.deck(x, z) && L.water(x, z) !== null,
+      skipLow: -1.5,
+      hole: (x, z) => (isHole(x, z) ? (L.wlook(x, z) === 'void' ? TH.voidFloor ?? -40 : Math.min(-1.5, L.water(x, z) - 0.7)) : null),
+      sideFor: (hh, low, x, z) => {
+        const drop = hh - low;
+        if (TH.sideFor) { const v = TH.sideFor(hh, low, x, z, L); if (v) return v; }
+        if (L.tunnel(x, z) || L.covered(x, z)) return hash2(x, z) < 0.5 ? '#7d6650' : '#735e4a';
+        if (L.crag(x, z) && TH.cragSide) return TH.cragSide(x, z, hh, low);
+        if (low < -1) return TH.deepSide || '#86694a';
+        const pl = L.plateauOf(x, z);
+        if (drop > 0.6) return pl && pl.face ? (hash2(x, z) < 0.5 ? pl.face[0] : pl.face[1]) : TH.face ? TH.face[hash2(x, z) < 0.5 ? 0 : 1] : hash2(x, z) < 0.5 ? '#a0968a' : '#958b80';
+        if (drop <= 0.3) return shade(tone(x, z, hh), 0.88);
+        return TH.earth || '#8a6a48';
+      },
+    });
+    // down below, the roof all but disappears so you can see what is in there
+    roofs.forEach((rf) => { rf.fadeTo = 0.05; });
+    // ---------- water ----------
+    const WMAT = waterize(new THREE.MeshLambertMaterial({ color: '#b4dcff', emissive: '#0b2a44', emissiveIntensity: 0.35 }), 'still');
+    const WMATC = waterize(new THREE.MeshLambertMaterial({ color: '#b4dcff', emissive: '#0b2a44', emissiveIntensity: 0.35 }), 'flow', [0, 0.7]);
+    const WL = [], WLC = [], BED = [], FOAM = [], REED = [];
+    const hx = (c) => [1, 3, 5].map((k) => parseInt(c.slice(k, k + 2), 16) / 255);
+    const wcol = (target) => { const c = hx(target), m = hx('#b4dcff'); return '#' + c.map((v, k) => Math.round(Math.min(1, v / m[k]) * 255).toString(16).padStart(2, '0')).join(''); };
+    const WC = TH.water || {};
+    const DEEP = wcol(WC.deep || '#3f8ed0'), MID = wcol(WC.mid || '#55a5dc'), SHALLOW = wcol(WC.shallow || '#7cc3ea'), CREEK = wcol(WC.creek || '#6fbde8');
+    // other kinds of "water": glowing pools, lava, or nothing at all (a drop into the sky)
+    const LOOKS = {};
+    for (const [nm, d] of Object.entries(TH.waterLooks || {})) LOOKS[nm] = { list: [], mat: d.mat, cols: d.cols, bed: d.bed };
+    const pondCells = [], creekCells = [];
+    L.cells((i, j, x, z) => {
+      const w = L.water(x, z);
+      if (w === null) return;
+      const creek = L.wkind(x, z) === 'creek';
+      const ns = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => L.inside(x + a, z + b) && L.water(x + a, z + b) === null).length;
+      const sd = L.waterDist(x, z);
+      let shore = 9;
+      for (let rr = 1; rr <= 3 && shore === 9; rr++) for (let a = -rr; a <= rr; a++) for (const b of [-rr, rr]) if ((L.inside(x + a, z + b) && L.water(x + a, z + b) === null) || (L.inside(x + b, z + a) && L.water(x + b, z + a) === null)) shore = Math.min(shore, rr);
+      void sd;
+      const lk = L.wlook(x, z);
+      if (lk === 'void') return;
+      if (LOOKS[lk]) { const LK = LOOKS[lk]; LK.list.push([x, w - 0.05, z, 1, 0.1, 1, LK.cols[shore <= 1 ? 0 : shore === 2 ? 1 : 2]]); if (LK.bed) BED.push([x, Math.min(-1.5, w - 0.7), z, 1, 0.1, 1, LK.bed]); return; }
+      const col = creek ? CREEK : shore <= 1 ? SHALLOW : shore === 2 ? MID : DEEP;
+      (creek ? WLC : WL).push([x, w - 0.05, z, 1, 0.1, 1, col]);
+      BED.push([x, Math.min(-1.5, w - 0.7), z, 1, 0.1, 1, hash2(x, z) < 0.5 ? (WC.bed || '#6d6a4e') : (WC.bed2 || '#5f5d45')]);
+      (creek ? creekCells : pondCells).push([x, z, w, ns]);
+      // little falls where the creek drops to the next pool
+      if (creek) for (const [a, b] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+        const wn = L.water(x + a, z + b);
+        if (wn !== null && wn < w - 0.05 && L.wkind(x + a, z + b) === 'creek') {
+          FOAM.push([x + a * 0.5, (w + wn) / 2, z + b * 0.5, a ? 0.12 : 1, w - wn, b ? 0.12 : 1, '#dff3ff']);
+          FOAM.push([x + a * 0.75, wn + 0.03, z + b * 0.75, a ? 0.4 : 0.9, 0.06, b ? 0.4 : 0.9, '#f4fbff']);
+        }
+      }
+    });
+    boxBatch(root, WL, WMAT); boxBatch(root, WLC, WMATC); boxBatch(root, BED); boxBatch(root, FOAM);
+    for (const LK of Object.values(LOOKS)) if (LK.list.length) boxBatch(root, LK.list, LK.mat);
+    const fallFX = [];
+    { const g = pivot(root); g.userData.noBake = true; for (const f of FOAM.filter((_, k) => k % 2 === 0)) if (f[4] > 0.12) for (let k = 0; k < 2; k++) fallFX.push({ m: box(g, 0.1, 0.1, 0.1, '#ffffff', f[0] + (r() - 0.5) * 0.6, f[1], f[2]), x: f[0] + (r() - 0.5) * 0.7, y0: f[1] + f[4] / 2, h: f[4], z: f[2], o: r() }); }
+    const keepClear = plan.reedFree || (() => false);
+    for (const [x, z, w, ns] of pondCells.concat(creekCells)) {
+      if (!ns || keepClear(x, z)) continue;
+      if (r() < 0.5) for (let k = 0; k < 4; k++) {
+        const rx = x + (r() - 0.5) * 0.8, rz = z + (r() - 0.5) * 0.8, rh = 0.5 + r() * 0.6;
+        REED.push([rx, w + rh / 2, rz, 0.07, rh, 0.07, r() < 0.5 ? '#5f9e45' : '#6fae52']);
+        if (r() < 0.35) REED.push([rx, w + rh + 0.08, rz, 0.1, 0.2, 0.1, '#7b5233']);
+      }
+    }
+    for (const [x, z, w, ns] of pondCells) if (!ns && r() < 0.1 && !keepClear(x, z)) {
+      const lx = x + (r() - 0.5) * 0.5, lz = z + (r() - 0.5) * 0.5;
+      REED.push([lx, w + 0.01, lz, 0.55, 0.03, 0.5, r() < 0.5 ? '#4f9a45' : '#5fae54']);
+      if (r() < 0.35) REED.push([lx + 0.1, w + 0.07, lz, 0.14, 0.1, 0.14, r() < 0.5 ? '#f8bbd0' : '#ffffff']);
+    }
+    // ---------- decks: bridges, jetties, boardwalks, stepping stones ----------
+    const deckCells = {};
+    L.cells((i, j, x, z) => { const d = L.deck(x, z); if (d) (deckCells[d] = deckCells[d] || []).push([x, z, gy(x, z)]); });
+    for (const [x, z, hh] of deckCells.stones || []) {
+      const w = L.water(x, z);
+      if (w === null) continue;
+      const s = 0.78 + hash2(x, z) * 0.12;
+      sb(x, (w - 0.4 + hh) / 2, z, s, hh - w + 0.4, s, hash2(x * 2, z) < 0.5 ? '#a7a29b' : '#9e978e');
+      sb(x + 0.1, hh + 0.01, z - 0.1, s * 0.6, 0.04, s * 0.5, '#b8b2a8');
+    }
+    for (const kd of ['bridge', 'jetty', 'boardwalk']) for (const [x, z, hh] of deckCells[kd] || []) {
+      const ax = (plan.decks.find((d) => d.kind === kd && inRect(d.rect, x, z)) || {}).axis === 'x';
+      for (let k = 0; k < 3; k++) sb(ax ? x : x - 0.33 + k * 0.33, hh - 0.04, ax ? z - 0.33 + k * 0.33 : z, ax ? 1 : 0.3, 0.08, ax ? 0.3 : 1, hash2(x + k, z) < 0.5 ? '#a37a52' : '#98704a');
+      sb(x, hh - 0.25, z, 0.9, 0.12, 0.9, '#6b4f36');
+      if (L.water(x, z) !== null && hash2(x, z * 3) < 0.5) sb(x, (hh - 1.5) / 2, z, 0.16, hh + 1.5, 0.16, '#5d4330');
+    }
+    // railings: on the sides of bridges and boardwalks that face water
+    for (const kd of ['bridge', 'boardwalk', 'jetty']) for (const [x, z, hh] of deckCells[kd] || []) {
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + a, nz = z + b;
+        if (L.deck(nx, nz) || (!isHole(nx, nz) && T.inside(nx, nz))) continue;
+        if (kd === 'jetty' && !isHole(nx, nz)) continue;
+        const ex = x + a * 0.45, ez = z + b * 0.45;
+        sb(ex, hh + 0.36, ez, a ? 0.1 : 1.02, 0.08, b ? 0.1 : 1.02, '#7a5a3c');
+        sb(ex, hh + 0.62, ez, a ? 0.1 : 1.02, 0.08, b ? 0.1 : 1.02, '#7a5a3c');
+        sb(ex, hh + 0.35, ez, 0.1, 0.7, 0.1, '#6b4f36');
+        solid(ex - (a ? 0.06 : 0.5), ez - (b ? 0.06 : 0.5), ex + (a ? 0.06 : 0.5), ez + (b ? 0.06 : 0.5));
+      }
+    }
+    // ---------- the edge of the place: hedges, rock walls, pine woods, snowbanks… as the theme says ----------
+    const HEDGE = [];
+    const rim = (x, z) => { let hh = -Infinity; for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) if (T.inside(x + a, z + b)) hh = Math.max(hh, gyUp(x + a, z + b)); return hh; };
+    const EDGE = {
+      hedge(x, z, hh) {
+        const tall = 1.25, k = 0.92 + hash2(x * 1.3, z) * 0.14;
+        HEDGE.push([x, hh + tall / 2 - 0.02, z, 1, tall, 1, shade('#3f8a3a', k)]);
+        HEDGE.push([x, hh + tall + 0.1, z, 0.86, 0.22, 0.86, shade('#4f9a46', k)]);
+      },
+      castle(x, z, hh) {
+        const tall = 2.6 + hash2(x, z) * 0.6, broken = hash2(z * 1.3, x) < 0.12, th = broken ? tall * 0.55 : tall;
+        HEDGE.push([x, hh + th / 2 - 0.02, z, 1, th, 1, hash2(x, z) < 0.5 ? '#b5ad9f' : '#a9a193']);
+        if (!broken && (Math.floor(x) + Math.floor(z)) % 2 === 0) HEDGE.push([x, hh + th + 0.25, z, 0.9, 0.5, 0.9, '#b9b1a3']);
+      },
+      stone(x, z, hh) { HEDGE.push([x, hh + 0.48, z, 1, 1, 1, hash2(x, z) < 0.5 ? '#a7a29b' : '#b3aca2']); },
+      // natural rock: a rough wall, taller in places, with a cap of the theme's top
+      rock(x, z, hh, o = {}) {
+        const n = hash2(Math.floor(x / 3) * 1.7, Math.floor(z / 3) * 2.9), tall = (o.h || 2.4) + n * (o.v || 2.2) + hash2(x, z) * 0.5;
+        const c = o.cols || TH.edgeCols || ['#8f877c', '#9a9185', '#857d72'];
+        HEDGE.push([x, hh + tall / 2 - 0.02, z, 1.02, tall, 1.02, c[Math.floor(hash2(x * 3, z) * c.length)]]);
+        if (o.cap) HEDGE.push([x, hh + tall + 0.06, z, 1.02, 0.14, 1.02, o.cap[Math.floor(hash2(z, x * 2) * o.cap.length)]]);
+      },
+      pines(x, z, hh) {
+        const k = 0.9 + hash2(x * 1.3, z) * 0.2, tall = 1.6 + hash2(z, x) * 0.6;
+        HEDGE.push([x, hh + tall / 2, z, 1, tall, 1, shade(TH.edgeLeaf || '#2f6a3a', k)]);
+        if (hash2(x * 2, z * 3) < 0.45) HEDGE.push([x, hh + tall + 0.35, z, 0.6, 0.7, 0.6, shade(TH.edgeLeaf || '#2f6a3a', k * 1.08)]);
+      },
+      snow(x, z, hh) {
+        const tall = 1.0 + hash2(Math.floor(x / 2), Math.floor(z / 2)) * 0.9;
+        HEDGE.push([x, hh + tall / 2, z, 1.02, tall, 1.02, hash2(x, z) < 0.5 ? '#f3f7fc' : '#e8eff7']);
+      },
+      fence(x, z, hh) {
+        const c = TH.fence || '#8d6e4c';
+        HEDGE.push([x, hh + 0.45, z, 0.16, 0.9, 0.16, c]);
+        HEDGE.push([x, hh + 0.7, z, 1.02, 0.1, 1.02, c]);
+        HEDGE.push([x, hh + 0.35, z, 1.02, 0.1, 1.02, c]);
+      },
+      none() {},
+    };
+    L.cells((i, j, x, z) => {
+      if (T.inside(x, z) || isHole(x, z)) return;
+      const hh = rim(x, z);
+      if (hh === -Infinity) return;
+      if (Math.abs(x) < GW - 0.4 && z > 18) return;
+      const look = L.wall(x, z) || (TH.edgeAt ? TH.edgeAt(x, z, hh) : TH.edge) || 'hedge';
+      if (typeof look === 'function') look(x, z, hh, HEDGE);
+      else (EDGE[look] || EDGE.hedge)(x, z, hh, TH.edgeOpts || {});
+    });
+    // ---------- the kit: park things a plan puts where it wants them ----------
+    const glassish = () => new THREE.MeshLambertMaterial({ color: '#9fd4f5', transparent: true, opacity: 0.5 });
+    const anims = [];
+    const K = {
+      L, T, r, sb, solid, round, gy, gyUp, free, box: (...a) => box(root, ...a), root, colliders, spots, anims,
+      faceTo: (x, z, tx, tz) => Math.atan2(tx - x, tz - z),
+      // things built down in a tunnel keep their colliders (the roof above them is not "up top")
+      below(fn) { lowMode = true; try { fn(); } finally { lowMode = false; } },
+      bench(x, z, rot, style = 'wood', y) {
+        const g = buildBench(style);
+        g.position.set(x, y !== undefined ? y : gy(x, z), z);
+        g.rotation.y = rot;
+        g.userData.seat = 1;
+        root.add(g);
+        const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
+        if (c > 0.95 || s > 0.95) { const ax = c > 0.5 ? 0.82 : 0.3, az = c > 0.5 ? 0.3 : 0.82; solid(x - ax, z - az, x + ax, z + az, { seat: true }); }
+        else colliders.push({ x, z, r: 0.72, seat: true });
+        return g;
+      },
+      lamp(x, z) { parkLamp(root, x, gy(x, z), z); round(x, z, 0.22); },
+      bin(x, z) { trashBin(root, x, gy(x, z), z); round(x, z, 0.3); },
+      tree(kind, x, z, s = 1) {
+        const y = gy(x, z);
+        const f = { oak: oakTree, birch: birchTree, pine: pineTree, blossom: blossomTree, apple: appleTree, willow: willowTree }[kind] || oakTree;
+        f(root, x, y, z, r, s);
+        round(x, z, kind === 'pine' || kind === 'birch' ? 0.3 : 0.38 * Math.max(1, s * 0.9));
+      },
+      shrub(x, z, s = 1, flowers) { shrub(root, x, gy(x, z), z, r, s, flowers); round(x, z, 0.42 * s); },
+      rock(x, z, s = 1, moss = true, y) { rock(root, x, y !== undefined ? y : gy(x, z), z, r, s, moss); round(x, z, 0.4 * s); },
+      // trees scattered over an area (fn(x, z) says where), kept apart and off paths
+      scatter(fn, n, mix, o = {}) {
+        const placed = [];
+        const minD = o.minD || 2.6;
+        for (let tries = 0; tries < n * 40 && placed.length < n; tries++) {
+          const x = o.x0 + r() * (o.x1 - o.x0), z = o.z0 + r() * (o.z1 - o.z0);
+          if (!fn(x, z) || !free(x, z, o.m || 1.2, o.wd || 1.8) || placed.some(([a, b]) => Math.hypot(a - x, b - z) < minD) || K.near(x, z, minD * 0.8)) continue;
+          placed.push([x, z]);
+          const k = r();
+          let acc = 0, kind = mix[0][0];
+          for (const [kk, p] of mix) { acc += p; if (k < acc) { kind = kk; break; } }
+          K.tree(kind, x, z, (o.s || 1) * (0.85 + r() * 0.35));
+          K.taken.push([x, z, 1.2]);
+        }
+        return placed;
+      },
+      taken: [],
+      near(x, z, d) { return K.taken.some(([a, b, rr]) => Math.hypot(a - x, b - z) < d + rr - 1.2); },
+      // things along a path: every so many steps, a little to one side
+      along(pi, every, side, fn, o = {}) {
+        const pts = L.paths[pi].pts;
+        let acc = o.start || every / 2;
+        for (let k = 1; k < pts.length; k++) {
+          const [ax, az] = pts[k - 1], [bx, bz] = pts[k];
+          const seg = Math.hypot(bx - ax, bz - az);
+          acc -= seg;
+          if (acc > 0) continue;
+          acc += every;
+          const nx = (bz - az) / (seg || 1), nz = -(bx - ax) / (seg || 1);
+          const x = bx + nx * side, z = bz + nz * side;
+          if (!T.inside(x, z) || L.kind(x, z) === L.paths[pi].kind || L.deck(x, z) || L.tunnel(x, z) || L.waterDist(x, z) < 1.2 || K.near(x, z, 1.4)) continue;
+          fn(x, z, Math.atan2(-nx, -nz), nx, nz);
+          K.taken.push([x, z, 1.2]);
+        }
+      },
+      sign(x, z, text, rot = 0) {
+        const y = gy(x, z), g = pivot(root, x, y, z); g.rotation.y = rot;
+        box(g, 0.12, 1.4, 0.12, '#7a5a3c', 0, 0.7, 0); box(g, 1.1, 0.3, 0.08, '#c49a6c', 0.3, 1.2, 0);
+        const s = textSprite(text, 0.34); s.position.set(x, y + 1.85, z); root.add(s);
+        round(x, z, 0.18);
+      },
+      drinkFountain(x, z) {
+        const y = gy(x, z);
+        const water = { pos: new V3(x, 0, z), bowl: new V3(x, 0, z + 0.65), taken: null };
+        const g = pivot(root, x, y, z); box(g, 0.6, 0.6, 0.6, '#a7a39c', 0, 0.3, 0); box(g, 0.74, 0.1, 0.74, '#8c8780', 0, 0.65, 0); box(g, 0.52, 0.04, 0.52, M.water, 0, 0.71, 0); box(g, 0.1, 0.5, 0.1, '#7d8a94', 0, 0.95, -0.22); box(g, 0.1, 0.08, 0.26, '#7d8a94', 0, 1.18, -0.12);
+        box(root, 0.46, 0.1, 0.46, '#3d7fd6', x, y + 0.05, z + 0.65); box(root, 0.34, 0.03, 0.34, M.water, x, y + 0.1, z + 0.65);
+        const d = emojiSprite('💧', 0.42); d.position.set(x, y + 1.6, z); root.add(d);
+        round(x, z, 0.42);
+        return water;
+      },
+      noticeBoard(x, z, rot) {
+        const g = pivot(root, x, gy(x, z), z); g.rotation.y = rot;
+        box(g, 0.12, 1.6, 0.12, '#6d4c41', -0.7, 0.8, 0); box(g, 0.12, 1.6, 0.12, '#6d4c41', 0.7, 0.8, 0); box(g, 1.6, 1.0, 0.1, '#8d6e4c', 0, 1.25, 0); box(g, 1.75, 0.12, 0.3, '#5d4037', 0, 1.82, 0);
+        [['#fff59d', -0.4, 1.35], ['#b3e5fc', 0.15, 1.4], ['#f8bbd0', 0.45, 1.15], ['#ffffff', -0.15, 1.05]].forEach(([c, px, py]) => box(g, 0.36, 0.42, 0.02, c, px, py, 0.06));
+        solid(x - 0.9, z - 0.3, x + 0.9, z + 0.3);
+      },
+      // a map of the park on a stand: a little picture of the plan itself
+      mapBoard(x, z, rot) {
+        const y = gy(x, z), g = pivot(root, x, y, z); g.rotation.y = rot;
+        box(g, 0.12, 1.3, 0.12, '#5d4037', -0.75, 0.65, 0); box(g, 0.12, 1.3, 0.12, '#5d4037', 0.75, 0.65, 0);
+        box(g, 1.7, 1.2, 0.1, '#6d4c41', 0, 1.35, 0); box(g, 1.85, 0.1, 0.35, '#4e342e', 0, 2.0, 0);
+        const N = 14, bx = (L.X1 - L.X0) / N, bz = (L.Z1 - L.Z0) / N;
+        for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) {
+          const wx = L.X0 + (a + 0.5) * bx, wz = L.Z0 + (b + 0.5) * bz;
+          const c = !L.inside(wx, wz) ? '#3f6b3a' : L.water(wx, wz) !== null ? '#64b5f6' : L.kind(wx, wz) ? '#e8dcbc' : gyUp(wx, wz) > 1.5 ? '#9ccc65' : '#7cb342';
+          box(g, 1.5 / N, 1.05 / N, 0.03, c, -0.75 + (a + 0.5) * (1.5 / N), 1.35 + 0.52 - (b + 0.5) * (1.05 / N), 0.06);
+        }
+        box(g, 0.09, 0.09, 0.04, '#e53935', -0.75 + ((0 - L.X0) / (L.X1 - L.X0)) * 1.5, 1.35 + 0.52 - ((17 - L.Z0) / (L.Z1 - L.Z0)) * 1.05, 0.08);
+        solid(x - 0.9, z - 0.3, x + 0.9, z + 0.3);
+      },
+      flowerBox(x, z) { sb(x, 0.25, z, 1.2, 0.5, 0.6, '#a1785a'); sb(x, 0.52, z, 1.1, 0.06, 0.5, '#5d4037'); for (let k = 0; k < 4; k++) sb(x - 0.4 + k * 0.27, 0.66, z + (k % 2 ? 0.1 : -0.1), 0.18, 0.18, 0.18, ['#f06292', '#ffd54f', '#ba68c8', '#ff8a65'][k]); solid(x - 0.6, z - 0.3, x + 0.6, z + 0.3); },
+      plazaFountain(FX, FZ) {
+        const y = gy(FX, FZ);
+        sb(FX, y + 0.22, FZ, 4.4, 0.44, 3.2, '#bdb3a2'); sb(FX, y + 0.22, FZ, 3.2, 0.44, 4.4, '#bdb3a2');
+        sb(FX, y + 0.47, FZ, 4.5, 0.08, 3.3, '#a69c8c'); sb(FX, y + 0.47, FZ, 3.3, 0.08, 4.5, '#a69c8c');
+        const FW = waterize(new THREE.MeshLambertMaterial({ color: '#62b0e3', emissive: '#0b2a44', emissiveIntensity: 0.3 }), 'still');
+        box(root, 3.9, 0.06, 2.7, FW, FX, y + 0.42, FZ); box(root, 2.7, 0.06, 3.9, FW, FX, y + 0.42, FZ);
+        sb(FX, y + 0.9, FZ, 0.7, 1.2, 0.7, '#b3a998'); sb(FX, y + 1.55, FZ, 1.9, 0.18, 1.9, '#a69c8c'); box(root, 1.6, 0.05, 1.6, FW, FX, y + 1.66, FZ);
+        sb(FX, y + 1.95, FZ, 0.4, 0.6, 0.4, '#b3a998'); sb(FX, y + 2.3, FZ, 0.8, 0.12, 0.8, '#a69c8c'); sb(FX, y + 2.45, FZ, 0.22, 0.2, 0.22, '#c9bfae');
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) box(root, dx ? 0.06 : 1.3, 0.75, dz ? 0.06 : 1.3, glassish(), FX + dx * 0.97, y + 1.2, FZ + dz * 0.97);
+        solid(FX - 2.25, FZ - 1.65, FX + 2.25, FZ + 1.65); solid(FX - 1.65, FZ - 2.25, FX + 1.65, FZ + 2.25);
+        const jets = [], g = pivot(root); g.userData.noBake = true;
+        for (let k = 0; k < 24; k++) jets.push(box(g, 0.12, 0.12, 0.12, k % 3 ? '#e3f4ff' : '#bfe6ff', FX, y + 2.5, FZ));
+        anims.push((t) => jets.forEach((j, k) => { const a = (k / jets.length) * Math.PI * 2, f = (t * 0.9 + (k % 4) * 0.25) % 1; const rr = 0.2 + f * 1.1; j.position.set(FX + Math.cos(a) * rr, y + 2.45 + Math.sin(f * Math.PI) * 0.55 - f * 1.4, FZ + Math.sin(a) * rr); }));
+        for (const a of [45, 135, 225, 315]) { const t = (a * Math.PI) / 180, x = FX + Math.sin(t) * 3.9, z = FZ + Math.cos(t) * 3.9; K.bench(x, z, K.faceTo(x, z, FX, FZ)); }
+        for (const a of [67, 113, 247, 293]) {
+          const t = (a * Math.PI) / 180, x = FX + Math.sin(t) * 5.6, z = FZ + Math.cos(t) * 5.6;
+          sb(x, y + 0.15, z, 1.4, 0.3, 1.4, '#a39b8d'); sb(x, y + 0.32, z, 1.2, 0.06, 1.2, '#5d4037');
+          for (let k = 0; k < 7; k++) sb(x + (r() - 0.5) * 0.9, y + 0.46, z + (r() - 0.5) * 0.9, 0.2, 0.2, 0.2, ['#f06292', '#ffd54f', '#ffffff', '#ba68c8'][k % 4]);
+          sb(x, y + 0.55, z, 0.4, 0.4, 0.4, '#5aa64a');
+          round(x, z, 0.8);
+        }
+        K.taken.push([FX, FZ, 7]);
+      },
+      playground(PL) {
+        const y = gy((PL.x0 + PL.x1) / 2, (PL.z0 + PL.z1) / 2);
+        for (let x = PL.x0 + 1; x < PL.x1; x += 1) { sb(x + 0.5, y + 0.08, PL.z0 + 0.1, 1, 0.16, 0.2, '#a37a52'); if (Math.abs(x + 0.5 - (PL.x0 + PL.x1) / 2) > 1.2) sb(x + 0.5, y + 0.08, PL.z1 - 0.1, 1, 0.16, 0.2, '#a37a52'); }
+        for (let z = PL.z0; z < PL.z1; z += 1) { sb(PL.x1 - 0.1, y + 0.08, z + 0.5, 0.2, 0.16, 1, '#a37a52'); if (Math.abs(z + 0.5 - (PL.z0 + PL.z1) / 2) > 1.2) sb(PL.x0 + 0.1, y + 0.08, z + 0.5, 0.2, 0.16, 1, '#a37a52'); }
+        const swings = [];
+        { const x = PL.x1 - 3.6, z = PL.z0 + 2.6;
+          for (const sx of [-1.6, 1.6]) for (const sz of [-0.55, 0.55]) { const p = box(root, 0.12, 2.5, 0.12, '#e53935', x + sx, y + 1.2, z + sz); p.rotation.x = sz > 0 ? -0.2 : 0.2; }
+          sb(x, y + 2.42, z, 3.5, 0.14, 0.14, '#c62828');
+          for (const sx of [-0.7, 0.7]) { const g = pivot(root, x + sx, y + 2.38, z); g.userData.noBake = true; box(g, 0.03, 1.9, 0.03, '#9e9e9e', -0.22, -0.95, 0); box(g, 0.03, 1.9, 0.03, '#9e9e9e', 0.22, -0.95, 0); box(g, 0.6, 0.06, 0.32, '#3d7fd6', 0, -1.9, 0); swings.push(g); }
+          solid(x - 1.85, z - 1.3, x + 1.85, z + 1.3); }
+        { const x = PL.x0 + 2.4, z = PL.z1 - 1.8;
+          for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) sb(x + dx, y + 1.2, z + dz, 0.14, 2.4, 0.14, '#8d6e4c');
+          sb(x, y + 1.3, z, 1.4, 0.12, 1.4, '#a37a52'); sb(x, y + 2.5, z, 1.7, 0.16, 1.7, '#3d7fd6'); sb(x, y + 2.68, z, 1.1, 0.2, 1.1, '#3d7fd6');
+          for (let k = 0; k < 4; k++) sb(x - 0.85, y + 0.3 + k * 0.28, z, 0.08, 0.06, 0.6, '#8d6e4c');
+          const sl = box(root, 0.7, 0.08, 2.4, '#ffca28', x, y + 0.68, z - 1.6); sl.rotation.x = -0.5;
+          for (const sx of [-0.36, 0.36]) { const e = box(root, 0.06, 0.18, 2.4, '#ffb300', x + sx, y + 0.76, z - 1.6); e.rotation.x = -0.5; }
+          solid(x - 1.0, z - 2.7, x + 0.8, z + 0.8); }
+        const seesaw = pivot(root, PL.x0 + 3.4, y + 0.42, PL.z0 + 1.6); seesaw.userData.noBake = true;
+        box(root, 0.3, 0.42, 0.3, '#8d6e4c', PL.x0 + 3.4, y + 0.21, PL.z0 + 1.6);
+        box(seesaw, 2.8, 0.1, 0.3, '#ef6c00', 0, 0.05, 0); for (const sx of [-1.25, 1.25]) box(seesaw, 0.06, 0.3, 0.3, '#5d4037', sx, 0.2, 0);
+        solid(PL.x0 + 1.9, PL.z0 + 1.3, PL.x0 + 4.9, PL.z0 + 1.9);
+        { const x = PL.x1 - 1.4, z = PL.z1 - 1.4; sb(x, y + 0.2, z, 0.1, 0.4, 0.1, '#9e9e9e'); sb(x, y + 0.6, z, 0.5, 0.4, 0.3, '#ffeb3b'); sb(x + 0.25, y + 0.9, z, 0.24, 0.28, 0.26, '#ffeb3b'); sb(x + 0.42, y + 0.88, z, 0.12, 0.06, 0.12, '#ff9800'); round(x, z, 0.4); }
+        { const x = (PL.x0 + PL.x1) / 2 + 0.6, z = (PL.z0 + PL.z1) / 2 + 0.8; sb(x, y + 0.15, z, 0.6, 0.3, 0.6, '#e2c48d'); sb(x, y + 0.4, z, 0.3, 0.2, 0.3, '#e2c48d'); sb(x, y + 0.56, z, 0.04, 0.14, 0.02, '#e53935'); sb(x + 0.6, y + 0.12, z + 0.4, 0.22, 0.24, 0.22, '#e53935'); }
+        anims.push((t) => { swings.forEach((g, k) => { g.rotation.x = Math.sin(t * 1.7 + k * 1.3) * 0.45; }); seesaw.rotation.z = Math.sin(t * 0.9) * 0.18; });
+        K.taken.push([(PL.x0 + PL.x1) / 2, (PL.z0 + PL.z1) / 2, 7]);
+      },
+      flowerBeds(cx, cz) {
+        const BEDC = [['#f06292', '#ec407a'], ['#ffd54f', '#ffca28'], ['#ba68c8', '#9575cd'], ['#ff8a65', '#ffffff']];
+        [[-2.4, -1.8], [2.4, -1.8], [-2.4, 1.8], [2.4, 1.8]].forEach(([dx, dz], k) => {
+          const x = cx + dx, z = cz + dz, w = 3.2, d = 1.4, y = gy(x, z);
+          sb(x, y + 0.2, z, w, 0.4, d, '#a1785a'); sb(x, y + 0.41, z, w - 0.16, 0.04, d - 0.16, '#6d4c3a');
+          for (let a = 0; a < 7; a++) for (let b = 0; b < 2; b++) { const fx = x - w / 2 + 0.35 + a * 0.42, fz = z - 0.32 + b * 0.62; sb(fx, y + 0.55, fz, 0.07, 0.26, 0.07, '#558b2f'); sb(fx, y + 0.72, fz, 0.2, 0.16, 0.2, BEDC[k][(a + b) % 2]); }
+          solid(x - w / 2, z - d / 2, x + w / 2, z + d / 2);
+        });
+        { const y = gy(cx, cz); sb(cx, y + 0.45, cz, 0.45, 0.9, 0.45, '#cfc7b8'); sb(cx, y + 0.95, cz, 0.75, 0.1, 0.75, '#b9b1a3'); const g = box(root, 0.04, 0.3, 0.4, '#8d6e4c', cx, y + 1.12, cz); g.rotation.z = 0.5; round(cx, cz, 0.4); }
+        K.taken.push([cx, cz, 5]);
+      },
+      pergola(x, z, rot = 0) {
+        const y = gy(x, z), g = pivot(root, x, y, z); g.rotation.y = rot;
+        for (const sx of [-1.4, 1.4]) for (const sz of [-0.5, 0.5]) box(g, 0.14, 2.4, 0.14, '#f4efe6', sx, 1.2, sz);
+        for (let k = 0; k < 6; k++) box(g, 0.1, 0.1, 1.5, '#f4efe6', -1.4 + k * 0.56, 2.45, 0);
+        box(g, 3.1, 0.1, 0.1, '#f4efe6', 0, 2.38, -0.5); box(g, 3.1, 0.1, 0.1, '#f4efe6', 0, 2.38, 0.5);
+        for (let k = 0; k < 14; k++) box(g, 0.3, 0.2, 0.3, r() < 0.5 ? '#6fae52' : '#ce93d8', -1.5 + r() * 3, 2.5 + r() * 0.15, (r() - 0.5) * 1.3);
+        for (const sx of [-1.4, 1.4]) for (let k = 0; k < 5; k++) box(g, 0.22, 0.24, 0.1, k % 2 ? '#6fae52' : '#ce93d8', sx + (r() - 0.5) * 0.2, 0.4 + k * 0.42, -0.55);
+        const c = Math.cos(rot), s = Math.sin(rot);
+        for (const sx of [-1.4, 1.4]) for (const sz of [-0.5, 0.5]) round(x + sx * c + sz * s, z - sx * s + sz * c, 0.12);
+        K.bench(x + 0.2 * s, z + 0.2 * c, rot + Math.PI, 'wood');
+      },
+      // a sunken rose garden: beds of roses, a birdbath, little lamps
+      roseGarden(G, gyG) {
+        const ROSE = ['#e53950', '#f48fb1', '#ffffff', '#ffd54f', '#c2185b'];
+        const GY = gyG;
+        const bed = (x0, z0, x1, z1, k0) => {
+          sb((x0 + x1) / 2, GY + 0.15, (z0 + z1) / 2, x1 - x0, 0.3, z1 - z0, '#9e958a');
+          sb((x0 + x1) / 2, GY + 0.31, (z0 + z1) / 2, x1 - x0 - 0.2, 0.04, z1 - z0 - 0.2, '#6d4c3a');
+          let k = k0;
+          for (let x = x0 + 0.55; x < x1 - 0.3; x += 0.95) for (let z = z0 + 0.55; z < z1 - 0.3; z += 0.95) {
+            sb(x, GY + 0.62, z, 0.62, 0.55, 0.62, (k & 1) ? '#3f7f3a' : '#478a40');
+            for (const [dx, dz] of [[-0.2, 0.25], [0.25, 0.1], [0, -0.25], [-0.2, -0.05], [0.2, -0.22]]) sb(x + dx, GY + 0.95, z + dz, 0.16, 0.14, 0.16, ROSE[(k + Math.round(dx * 10)) % ROSE.length]);
+            k++;
+          }
+          solid(x0, z0, x1, z1);
+        };
+        const cx = (G.x0 + G.x1) / 2, cz = (G.z0 + G.z1) / 2;
+        bed(G.x0 + 0.4, G.z0 + 0.4, cx - 1.3, cz - 1.3, 0); bed(cx + 1.3, G.z0 + 0.4, G.x1 - 0.4, cz - 1.3, 1);
+        bed(G.x0 + 0.4, cz + 1.3, cx - 1.3, G.z1 - 0.4, 2); bed(cx + 1.3, cz + 1.3, G.x1 - 0.4, G.z1 - 0.4, 3);
+        sb(cx, GY + 0.35, cz, 0.5, 0.7, 0.5, '#d8d0c2'); sb(cx, GY + 0.8, cz, 1.1, 0.16, 1.1, '#cfc7b8'); box(root, 0.9, 0.04, 0.9, WMAT, cx, GY + 0.9, cz); sb(cx + 0.3, GY + 0.98, cz - 0.2, 0.14, 0.12, 0.2, '#90a4ae'); round(cx, cz, 0.6);
+        for (const [x, z] of [[G.x0 + 0.6, cz - 0.9], [G.x1 - 0.6, cz + 0.9]]) { box(root, 0.1, 1.0, 0.1, '#2f3b36', x, GY + 0.5, z); box(root, 0.26, 0.3, 0.26, M.lamp, x, GY + 1.1, z); round(x, z, 0.15); }
+        K.taken.push([cx, cz, 9]);
+      },
+      roseArch(x, z, axis) {
+        const y = gy(x, z);
+        for (const s of [-0.62, 0.62]) sb(axis === 'x' ? x + s : x, y + 1.15, axis === 'x' ? z : z + s, 0.2, 2.3, 0.2, '#f4efe6');
+        for (let k = 0; k < 5; k++) { const a = (k / 4) * Math.PI; sb(axis === 'x' ? x + Math.cos(a) * 0.62 : x, y + 2.3 + Math.sin(a) * 0.35, axis === 'x' ? z : z + Math.cos(a) * 0.62, 0.24, 0.14, 0.3, '#f4efe6'); }
+        for (let k = 0; k < 12; k++) { const o = r() < 0.5 ? -0.7 : 0.7; sb(axis === 'x' ? x + o : x + (r() - 0.5) * 0.4, y + 0.6 + r() * 2.0, axis === 'x' ? z + (r() - 0.5) * 0.4 : z + o, 0.18, 0.18, 0.18, k % 3 ? '#4f8f3c' : '#e53950'); }
+      },
+      pavilion(cx, cz) {
+        const y = gy(cx, cz);
+        sb(cx, y + 0.06, cz, 4.4, 0.12, 4.4, '#cfc6b6'); sb(cx, y + 0.13, cz, 3.8, 0.04, 3.8, '#d9d1c2');
+        for (const [dx, dz] of [[-1.85, -1.85], [1.85, -1.85], [-1.85, 1.85], [1.85, 1.85]]) { sb(cx + dx, y + 1.25, cz + dz, 0.22, 2.3, 0.22, '#f4efe6'); round(cx + dx, cz + dz, 0.2); }
+        for (const s2 of [-1, 1]) { sb(cx + s2 * 1.85, y + 2.45, cz, 0.2, 0.2, 4.1, '#f4efe6'); sb(cx, y + 2.45, cz + s2 * 1.85, 4.1, 0.2, 0.2, '#f4efe6'); }
+        for (let k = -4; k <= 4; k++) sb(cx + k * 0.46, y + 2.62, cz, 0.12, 0.14, 4.5, '#e9e1d2');
+        for (let k = 0; k < 26; k++) { const a = r() * Math.PI * 2, d = 1.6 + r() * 0.5; sb(cx + Math.cos(a) * d, y + 2.75 + r() * 0.1, cz + Math.sin(a) * d, 0.35, 0.18, 0.35, r() < 0.35 ? '#ce93d8' : r() < 0.5 ? '#5aa64a' : '#6cb85a'); }
+        for (const [dx, dz] of [[-1.85, -1.85], [1.85, 1.85]]) for (let k = 0; k < 6; k++) sb(cx + dx + (r() - 0.5) * 0.25, y + 0.3 + k * 0.38, cz + dz + (r() - 0.5) * 0.25, 0.2, 0.22, 0.2, k % 2 ? '#5aa64a' : '#ce93d8');
+        box(root, 0.3, 0.35, 0.3, M.lamp, cx, y + 2.15, cz); sb(cx, y + 2.36, cz, 0.04, 0.12, 0.04, '#2f3b36');
+        const flag = pivot(root, cx + 1.85, y + 2.55, cz - 1.85); flag.userData.noBake = true; box(flag, 0.05, 0.9, 0.05, '#5d4037', 0, 0.45, 0); const cloth = pivot(flag, 0, 0.75, 0); box(cloth, 0.6, 0.32, 0.03, '#e53935', 0.32, 0, 0);
+        anims.push((t) => { cloth.rotation.y = Math.sin(t * 2.2) * 0.35; cloth.scale.x = 0.9 + Math.sin(t * 3.1) * 0.1; });
+        K.bench(cx, cz - 1.25, 0, 'wood');
+        K.taken.push([cx, cz, 4]);
+      },
+      telescope(tx, tz, rot) {
+        const g = pivot(root, tx, gy(tx, tz), tz); g.rotation.y = rot;
+        box(g, 0.14, 0.95, 0.14, '#455a64', 0, 0.48, 0); box(g, 0.56, 0.24, 0.24, '#546e7a', 0.12, 1.0, 0); box(g, 0.1, 0.18, 0.18, '#90caf9', 0.42, 1.02, 0); box(g, 0.36, 0.06, 0.36, '#37474f', 0, 0.03, 0);
+        round(tx, tz, 0.35);
+      },
+      jettyLamps(rect, axis, end) {
+        const top = gy((rect.x0 + rect.x1) / 2, (rect.z0 + rect.z1) / 2);
+        const pts = axis === 'x' ? [[end, rect.z0 + 0.15], [end, rect.z1 - 0.15]] : [[rect.x0 + 0.15, end], [rect.x1 - 0.15, end]];
+        for (const [x, z] of pts) { box(root, 0.1, 0.9, 0.1, '#5d4037', x, top + 0.45, z); box(root, 0.22, 0.24, 0.22, M.lamp, x, top + 0.98, z); round(x, z, 0.12); }
+      },
+      spring(sx, sz, dir = 1) {
+        const hh = gy(sx, sz - 2 * dir);
+        for (const [dx, dz, s] of [[-1.5, 0.1, 1.2], [1.5, 0, 1.1], [-0.4, -0.7, 1.3], [0.7, -0.8, 1.0], [-2.6, -0.6, 0.9], [2.4, -0.7, 0.8]]) { rock(root, sx + dx, hh, sz + dz * dir, r, s, true); round(sx + dx, sz + dz * dir, 0.45 * s); }
+        const w0 = L.water(sx, sz + 1.2 * dir);
+        const top = hh + 0.75, bot = (w0 === null ? hh : w0) + 0.02;
+        for (let k = 0; k < 3; k++) { const y1 = top - (top - bot) * (k / 3), y2 = top - (top - bot) * ((k + 1) / 3); sb(sx, (y1 + y2) / 2, sz + (0.25 + k * 0.28) * dir, 0.8 - k * 0.1, y1 - y2, 0.1, k % 2 ? '#cfeeff' : '#e6f7ff'); sb(sx, y2 + 0.02, sz + (0.38 + k * 0.28) * dir, 0.85, 0.04, 0.2, '#ffffff'); }
+      },
+      picnicTable(x, z, rot) {
+        const g = pivot(root, x, gy(x, z), z); g.rotation.y = rot;
+        box(g, 2.0, 0.1, 0.9, '#a37a52', 0, 0.78, 0); for (const sz of [-0.75, 0.75]) box(g, 2.0, 0.08, 0.32, '#98704a', 0, 0.46, sz);
+        for (const sx of [-0.8, 0.8]) { box(g, 0.1, 0.8, 0.1, '#7a5a3c', sx, 0.4, -0.3); box(g, 0.1, 0.8, 0.1, '#7a5a3c', sx, 0.4, 0.3); box(g, 0.1, 0.1, 1.8, '#7a5a3c', sx, 0.38, 0); }
+        const along2 = Math.abs(Math.cos(rot)) > 0.5; solid(x - (along2 ? 1.05 : 0.95), z - (along2 ? 0.95 : 1.05), x + (along2 ? 1.05 : 0.95), z + (along2 ? 0.95 : 1.05));
+        K.taken.push([x, z, 2]);
+      },
+      blanket(x, z, c) {
+        const hh = gy(x, z);
+        for (let a = 0; a < 4; a++) for (let b = 0; b < 3; b++) sb(x - 0.75 + a * 0.5, hh + 0.02, z - 0.5 + b * 0.5, 0.5, 0.03, 0.5, (a + b) % 2 ? c : '#ffffff');
+        sb(x + 0.6, hh + 0.2, z + 0.3, 0.5, 0.32, 0.36, '#c8a165'); sb(x + 0.6, hh + 0.45, z + 0.3, 0.06, 0.2, 0.36, '#8d6e4c');
+        sb(x - 0.4, hh + 0.08, z - 0.1, 0.16, 0.1, 0.16, '#f44336'); sb(x - 0.2, hh + 0.09, z + 0.2, 0.18, 0.12, 0.14, '#fff59d');
+      },
+      beehives(list) {
+        const bees = [];
+        for (const [x, z] of list) {
+          const y = gy(x, z);
+          sb(x, y + 0.15, z, 0.8, 0.3, 0.8, '#8d6e4c'); sb(x, y + 0.45, z, 0.7, 0.3, 0.7, '#f5f0e1'); sb(x, y + 0.75, z, 0.7, 0.3, 0.7, '#ffe082'); sb(x, y + 0.97, z, 0.86, 0.12, 0.86, '#8d6e4c'); sb(x, y + 0.36, z + 0.36, 0.3, 0.06, 0.04, '#3b2a1e');
+          round(x, z, 0.5);
+          const g = pivot(root, x, y + 0.9, z); g.userData.noBake = true; for (let k = 0; k < 4; k++) bees.push({ m: box(g, 0.07, 0.06, 0.07, '#ffca28', 0, 0, 0), o: r() * 6, rr: 0.5 + r() * 0.5 });
+          K.taken.push([x, z, 1.5]);
+        }
+        anims.push((t) => bees.forEach((b) => { const a = t * 2.4 + b.o; b.m.position.set(Math.cos(a) * b.rr, Math.sin(a * 2.3) * 0.2, Math.sin(a * 1.3) * b.rr); }));
+      },
+      birdhouse(x, z) { const y = gy(x, z); sb(x, y + 0.9, z, 0.1, 1.8, 0.1, '#7a5a3c'); sb(x, y + 1.95, z, 0.5, 0.45, 0.45, '#ef9a9a'); sb(x, y + 2.25, z, 0.62, 0.12, 0.58, '#8d5a34'); sb(x, y + 1.98, z + 0.23, 0.12, 0.12, 0.02, '#3b2a1e'); round(x, z, 0.2); },
+      stump(x, z) { const y = gy(x, z); sb(x, y + 0.18, z, 0.62, 0.36, 0.62, '#8d6e4c'); sb(x, y + 0.37, z, 0.54, 0.02, 0.54, '#d7b98c'); round(x, z, 0.35); },
+      log(lx, lz, rot, len = 3.2) {
+        const y = gy(lx, lz), g = pivot(root, lx, y, lz); g.rotation.y = rot;
+        box(g, len, 0.5, 0.5, '#7b5a3c', 0, 0.25, 0); box(g, 0.04, 0.44, 0.44, '#cfae7e', len / 2 + 0.02, 0.25, 0); box(g, 0.6, 0.08, 0.4, '#7cb342', -0.6, 0.52, 0); box(g, 0.14, 0.16, 0.14, '#e53935', 0.8, 0.58, 0.1); box(g, 0.2, 0.05, 0.2, '#ffffff', 0.8, 0.66, 0.1);
+        const c = Math.cos(rot), s = Math.sin(rot); for (let t = -len / 2 + 0.2; t <= len / 2 - 0.2; t += 0.5) round(lx + t * c, lz - t * s, 0.3);
+      },
+      ferns(x, z) { const y = gy(x, z); for (let f = 0; f < 4; f++) sb(x + (f % 2 ? 0.18 : -0.18), y + 0.18, z + (f < 2 ? 0.18 : -0.18), 0.12, 0.36, 0.3, f % 2 ? '#4f9a45' : '#5aa650'); },
+      mushroom(x, z, c = '#e53935', y) { const yy = y !== undefined ? y : gy(x, z); sb(x, yy + 0.07, z, 0.08, 0.14, 0.08, '#f5ecd9'); sb(x, yy + 0.17, z, 0.2, 0.08, 0.2, c); },
+      stoneRing(cx, cz, rr, n = 8) { for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2, x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr; if (!T.inside(x, z)) continue; sb(x, gy(x, z) + 0.12, z, 0.4, 0.24, 0.36, '#a7a29b'); } },
+      oldWall(x0, z0, dx, dz, n) { for (let k = 0; k < n; k++) { const x = x0 + k * dx, z = z0 + k * dz, hh = k === 2 ? 0.3 : 0.55 + hash2(k, x) * 0.3; sb(x, gy(x, z) + hh / 2, z, 0.9, hh, 0.6, hash2(k, 1) < 0.5 ? '#a7a29b' : '#b3aca2'); if (k % 2) sb(x, gy(x, z) + hh + 0.07, z, 0.2, 0.14, 0.2, '#f06292'); solid(x - 0.45, z - 0.3, x + 0.45, z + 0.3); } },
+      // under the ground: lanterns on the walls, roots through the roof, a timber frame at each way in
+      tunnelDressing(id, o = {}) {
+        const t = L.tunnels.find((x) => x.id === id);
+        if (!t) return;
+        let n = 0;
+        for (const [i, j] of t.cells) {
+          const x = i + 0.5, z = j + 0.5, fl = gy(x, z), up = gyUp(x, z);
+          if (!L.covered(x, z)) continue;
+          const ceil = Math.min(up - 0.3, fl + (t.ceil || 1.55));
+          if (hash2(x * 3, z) < 0.18) for (let k = 0; k < 3; k++) sb(x + (r() - 0.5) * 0.7, ceil - 0.15 - k * 0.12, z + (r() - 0.5) * 0.7, 0.06, 0.3, 0.06, k % 2 ? '#8d6e4c' : '#6d4c33');
+          // a lantern every few steps, on a cell next to the wall
+          const wallSide = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([a, b]) => !L.tunnel(x + a, z + b));
+          if (wallSide && (n++ % (o.every || 6)) === 0) {
+            const [a, b] = wallSide;
+            box(root, 0.24, 0.28, 0.24, o.glow ? M.lamp : M.lamp, x + a * 0.36, fl + 1.0, z + b * 0.36);
+            sb(x + a * 0.44, fl + 1.0, z + b * 0.44, a ? 0.06 : 0.3, 0.06, b ? 0.06 : 0.3, '#2f3b36');
+          }
+          if (o.crystals && hash2(z, x * 5) < 0.12) { const g = pivot(root, x + (r() - 0.5) * 0.6, fl, z + (r() - 0.5) * 0.6); for (let k = 0; k < 3; k++) box(g, 0.12, 0.3 + r() * 0.3, 0.12, M.lamp, (r() - 0.5) * 0.2, 0.18, (r() - 0.5) * 0.2).rotation.z = (r() - 0.5) * 0.5; }
+          if (o.shrooms && hash2(z * 2, x) < 0.2) K.mushroom(x + (r() - 0.5) * 0.6, z + (r() - 0.5) * 0.6, r() < 0.5 ? '#ffb74d' : '#a5d6a7', fl);
+        }
+        // timber frames where the cut goes under the roof
+        for (const [i, j] of t.cells) {
+          const x = i + 0.5, z = j + 0.5;
+          if (!L.covered(x, z)) continue;
+          for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nx = x + a, nz = z + b;
+            if (L.tunnel(nx, nz) !== id || L.covered(nx, nz)) continue;
+            const fl = gy(x, z), ceil = Math.min(gyUp(x, z) - 0.3, fl + (t.ceil || 1.55));
+            const ex = x + a * 0.5, ez = z + b * 0.5;
+            sb(ex, ceil - 0.08, ez, a ? 0.24 : 1.02, 0.18, b ? 0.24 : 1.02, '#6d4c33');
+            for (const s of [-0.42, 0.42]) {
+              const px = ex + (a ? 0 : s), pz = ez + (b ? 0 : s);
+              if (L.tunnel(px + (a ? 0 : Math.sign(s) * 0.6), pz + (b ? 0 : Math.sign(s) * 0.6)) === id) continue;
+              sb(px, (fl + ceil) / 2, pz, 0.18, ceil - fl, 0.18, '#7a5a3c');
+            }
+          }
+        }
+      },
+      tower(cx, cz) {
+        const y = gy(cx, cz), R = 2.6;
+        // a ruined round tower: broken walls of stone, open to the sky, a way in on the south side
+        for (let k = 0; k < 20; k++) {
+          const a = (k / 20) * Math.PI * 2, x = cx + Math.cos(a) * R, z = cz + Math.sin(a) * R;
+          if (Math.abs(a - Math.PI / 2) < 0.4) continue;
+          const tall = 1.2 + 2.4 * Math.max(0, Math.sin(a * 1.0 + 2.2)) * (0.6 + hash2(k, 7) * 0.4);
+          for (let s = 0; s < tall; s += 0.5) sb(x, y + s + 0.25, z, 0.95, 0.5, 0.95, hash2(k, s) < 0.5 ? '#b3aca2' : '#a39c91');
+          if (hash2(k, 3) < 0.5) sb(x, y + tall + 0.08, z, 0.5, 0.16, 0.6, '#6f9a52');
+          round(x, z, 0.55);
+        }
+        for (let k = 0; k < 7; k++) { const a = r() * Math.PI * 2, d = R + 1 + r() * 2; sb(cx + Math.cos(a) * d, gy(cx + Math.cos(a) * d, cz + Math.sin(a) * d) + 0.18, cz + Math.sin(a) * d, 0.6, 0.36, 0.5, '#a7a29b'); }
+        K.taken.push([cx, cz, R + 2]);
+      },
+      fairyRing(cx, cz, rr) {
+        const sp = [];
+        for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2, x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr; K.mushroom(x, z, k % 2 ? '#e53935' : '#f8bbd0'); }
+        const g = pivot(root); g.userData.noBake = true;
+        for (let k = 0; k < 10; k++) sp.push({ m: box(g, 0.08, 0.08, 0.08, M.lamp, cx, gy(cx, cz) + 1, cz), o: r() * 6, rr: 0.6 + r() * (rr - 0.6) });
+        anims.push((t) => sp.forEach((p) => { const a = t * 0.6 + p.o; p.m.position.set(cx + Math.cos(a) * p.rr, gy(cx, cz) + 0.6 + Math.sin(t * 1.7 + p.o) * 0.3, cz + Math.sin(a) * p.rr); }));
+      },
+      windmill(cx, cz) {
+        const y = gy(cx, cz);
+        for (let k = 0; k < 6; k++) { const w = 3.0 - k * 0.3; sb(cx, y + 0.6 + k * 1.1, cz, w, 1.1, w, k % 2 ? '#f3ede2' : '#ebe4d6'); }
+        sb(cx, y + 7.3, cz, 1.6, 0.9, 1.8, '#8d5a34'); sb(cx, y + 7.9, cz, 1.0, 0.4, 1.3, '#7a4a2c');
+        sb(cx, y + 0.9, cz + 1.52, 0.8, 1.6, 0.06, '#6d4c41'); sb(cx + 0.8, y + 3.6, cz + 1.22, 0.4, 0.4, 0.06, '#90caf9');
+        const hub = pivot(root, cx, y + 7.3, cz + 1.05); hub.userData.noBake = true;
+        box(hub, 0.4, 0.4, 0.3, '#5d4037', 0, 0, 0);
+        for (let k = 0; k < 4; k++) { const arm = pivot(hub); arm.rotation.z = (k * Math.PI) / 2; box(arm, 0.18, 4.4, 0.08, '#6d4c41', 0, 2.3, 0); for (let s = 0; s < 6; s++) box(arm, 0.9, 0.55, 0.04, s % 2 ? '#fafafa' : '#f0ebe0', 0.5, 0.9 + s * 0.6, 0.02); }
+        anims.push((t) => { hub.rotation.z = -t * 0.6; });
+        solid(cx - 1.55, cz - 1.55, cx + 1.55, cz + 1.55);
+        K.taken.push([cx, cz, 4]);
+      },
+      // a waterfall: a sheet of water down a rock face, foam at the bottom, spray drifting down
+      waterfall(x, z, top, bottom, w, axis = 'x') {
+        const g = pivot(root); g.userData.noBake = true;
+        for (let k = 0; k < Math.ceil(w / 0.5); k++) {
+          const o = -w / 2 + 0.25 + k * 0.5;
+          box(root, axis === 'x' ? 0.5 : 0.16, top - bottom, axis === 'x' ? 0.16 : 0.5, k % 2 ? '#cfeeff' : '#e6f7ff', axis === 'x' ? x + o : x, (top + bottom) / 2, axis === 'x' ? z : z + o);
+        }
+        sb(x, bottom + 0.04, z, axis === 'x' ? w + 0.6 : 1.2, 0.08, axis === 'x' ? 1.2 : w + 0.6, '#ffffff');
+        const drops = [];
+        for (let k = 0; k < 16; k++) drops.push({ m: box(g, 0.1, 0.16, 0.1, '#ffffff', x, top, z), o: r(), s: (r() - 0.5) * w });
+        anims.push((t) => drops.forEach((d) => { const f = (t * 0.9 + d.o) % 1; d.m.position.set(axis === 'x' ? x + d.s : x + 0.12, top - f * (top - bottom), axis === 'x' ? z + 0.12 : z + d.s); }));
+      },
+      // seats round a sunken bowl: a low stone kerb on each ring, steps down to a wooden stage
+      amphitheatre(cx, cz, rings, stageR) {
+        for (const rr of rings) {
+          const n = Math.round(rr * 5);
+          for (let k = 0; k < n; k++) {
+            const a = (k / n) * Math.PI * 2, x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr;
+            if (Math.sin(a) > 0.93) continue;     // the aisle on the south side
+            sb(x, gy(x, z) + 0.14, z, 0.7, 0.28, 0.7, hash2(k, rr) < 0.5 ? '#d8cfc0' : '#cfc6b6');
+          }
+        }
+        const y = gy(cx, cz);
+        for (let k = -3; k <= 3; k++) sb(cx + k * 0.5, y + 0.1, cz, 0.48, 0.2, stageR * 2 - 0.6, hash2(k, 9) < 0.5 ? '#a37a52' : '#98704a');
+        for (const s of [-1, 1]) { sb(cx + s * (stageR - 0.3), y + 1.3, cz - stageR + 0.6, 0.2, 2.6, 0.2, '#8d6e4c'); }
+        sb(cx, y + 2.6, cz - stageR + 0.6, stageR * 2 - 0.4, 0.2, 0.2, '#8d6e4c');
+        for (let k = 0; k < 9; k++) sb(cx - stageR + 0.5 + k * ((stageR * 2 - 1) / 8), y + 2.45, cz - stageR + 0.6, 0.22, 0.22, 0.22, ['#e53935', '#ffd54f', '#43a047', '#1e88e5'][k % 4]);
+        K.taken.push([cx, cz, stageR + 6]);
+      },
+      // a little group of trees standing together (a copse), kept off paths
+      grove(cx, cz, n, kinds, rr = 3.2) {
+        let made = 0;
+        for (let k = 0; k < n * 6 && made < n; k++) {
+          const a = r() * Math.PI * 2, d = Math.sqrt(r()) * rr, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+          if (!free(x, z, 1.0, 1.6) || K.taken.some(([tx, tz]) => Math.hypot(tx - x, tz - z) < 2.0)) continue;
+          K.tree(kinds[made % kinds.length], x, z, 0.9 + r() * 0.35); K.taken.push([x, z, 1.2]); made++;
+        }
+      },
+      // a patch of wild flowers on the grass
+      flowerPatch(cx, cz, rr, cols) {
+        for (let k = 0; k < rr * rr * 5; k++) { const a = r() * Math.PI * 2, d = Math.sqrt(r()) * rr, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d; if (!T.inside(x, z) || L.kind(x, z) || L.tunnel(x, z)) continue; const y = gyUp(x, z); sb(x, y + 0.14, z, 0.06, 0.28, 0.06, '#4f8f3c'); sb(x, y + 0.31, z, 0.15, 0.12, 0.15, cols[k % cols.length]); }
+      },
+      // a weathered outcrop of rock breaking through the grass
+      outcrop(cx, cz, s = 1) {
+        for (let k = 0; k < 5; k++) { const x = cx + (r() - 0.5) * 2.2 * s, z = cz + (r() - 0.5) * 2.2 * s; if (!free(x, z, 0.5, 1)) continue; const w = (0.8 + r() * 0.9) * s, hh = (0.5 + r() * 0.9) * s; sb(x, gy(x, z) + hh / 2 - 0.1, z, w, hh, w * (0.7 + r() * 0.4), hash2(x, z) < 0.5 ? '#a39b8f' : '#978f84'); if (r() < 0.5) sb(x, gy(x, z) + hh - 0.05, z, w * 0.7, 0.1, w * 0.5, '#7cb342'); round(x, z, w * 0.5); }
+      },
+      extraRoofs: [],
+      // a giant old tree you can walk into: a ring of trunk with a doorway, roots, and a crown that fades away while you're inside
+      giantTree(cx, cz, R = 3.2, door = Math.PI / 2, crownY = 7, back = null) {
+        const nearBack = (a, w) => { if (back === null) return false; let d = a - back; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return Math.abs(d) < w; };
+        const y = gy(cx, cz), bark = ['#6d4c33', '#5f422c', '#7a5638'];
+        for (let k = 0; k < 26; k++) {
+          const a = (k / 26) * Math.PI * 2;
+          let d = a - door; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+          if (Math.abs(d) < 0.42 || nearBack(a, 0.55)) continue;
+          const x = cx + Math.cos(a) * R, z = cz + Math.sin(a) * R;
+          if (L.tunnel(x, z)) continue;
+          for (let s = 0; s < crownY + 1; s += 1) sb(x, y + s + 0.5, z, 1.05, 1.0, 1.05, bark[(k + s) % 3]);
+          round(x, z, 0.62);
+        }
+        // the doorway's lintel, and roots spreading out
+        const dx = Math.cos(door), dz = Math.sin(door);
+        for (let s = 2.4; s < crownY + 1; s += 1) sb(cx + dx * R, y + s + 0.5, cz + dz * R, 1.05, 1.0, 1.05, bark[1]);
+        for (let k = 0; k < 9; k++) {
+          const a = (k / 9) * Math.PI * 2 + 0.2;
+          let d = a - door; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2;
+          if (Math.abs(d) < 0.6 || nearBack(a, 0.9)) continue;
+          for (let s = 0; s < 3; s++) { const rr = R + 0.8 + s * 0.9, x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr; sb(x, gy(x, z) + 0.35 - s * 0.1, z, 0.9, 0.7 - s * 0.15, 0.9, bark[s % 3]); }
+          round(cx + Math.cos(a) * (R + 1.2), cz + Math.sin(a) * (R + 1.2), 0.55);
+        }
+        const crown = pivot(root, cx, y, cz); crown.userData.noBake = true;
+        const leaf = ['#3f8a3a', '#4f9a46', '#5aa650', '#468f3f'];
+        for (let k = 0; k < 70; k++) { const a = r() * Math.PI * 2, d = r() * (R + 5), hh = crownY + 0.6 + r() * 3.4 - d * 0.18; box(crown, 1.6 + r() * 1.4, 1.2 + r(), 1.6 + r() * 1.4, leaf[k % 4], Math.cos(a) * d, hh, Math.sin(a) * d); }
+        for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; box(crown, 0.8, 0.8, R + 3, bark[k % 3], Math.cos(a) * (R + 1.2), crownY - 0.2, Math.sin(a) * (R + 1.2)).rotation.y = -a + Math.PI / 2; }
+        K.extraRoofs.push({ id: 'crown', test: [{ x0: cx - R - 0.5, x1: cx + R + 0.5, z0: cz - R - 0.5, z1: cz + R + 0.5 }], mats: [], hide: [crown], occ: true });
+        K.taken.push([cx, cz, R + 5]);
+      },
+      // a still pool in a cave (you can't walk in it), with a soft glow
+      cavePool(x, z, rr, y) {
+        const yy = y !== undefined ? y : gy(x, z);
+        for (let a = -rr; a <= rr; a += 0.5) for (let b = -rr; b <= rr; b += 0.5) { if (a * a + b * b > rr * rr) continue; sb(x + a, yy + 0.03, z + b, 0.52, 0.06, 0.52, hash2(a + x, b + z) < 0.5 ? '#2f7fb8' : '#3a8fc8'); }
+        for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2; sb(x + Math.cos(a) * (rr + 0.2), yy + 0.12, z + Math.sin(a) * (rr + 0.2), 0.45, 0.24, 0.45, '#8d8478'); }
+        box(root, rr * 1.2, 0.02, rr * 1.2, M.lamp, x, yy + 0.07, z).material = M.lamp;
+        colliders.push(Object.assign({ x, z, r: rr + 0.1 }, lowMode ? { low: true } : {}));
+      },
+      // glowing crystals in a cluster
+      crystals(x, z, s = 1, y, col) {
+        const yy = y !== undefined ? y : gy(x, z), g = pivot(root, x, yy, z);
+        const m = col ? new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.9 }) : M.lamp;
+        for (let k = 0; k < 5; k++) { const c = box(g, 0.22 * s, (0.5 + r() * 0.9) * s, 0.22 * s, m, (r() - 0.5) * 0.5 * s, 0.35 * s, (r() - 0.5) * 0.5 * s); c.rotation.z = (r() - 0.5) * 0.7; c.rotation.x = (r() - 0.5) * 0.7; }
+      },
+      // stalactites hanging from a cave's ceiling, over the cells of a tunnel
+      stalactites(id, n = 30) {
+        const t = L.tunnels.find((q) => q.id === id); if (!t) return;
+        const cov = t.cells.filter(([i, j]) => L.covered(i + 0.5, j + 0.5));
+        for (let k = 0; k < n && cov.length; k++) {
+          const [i, j] = cov[Math.floor(r() * cov.length)], x = i + 0.3 + r() * 0.4, z = j + 0.3 + r() * 0.4, fl = gy(x, z), ceil = Math.min(gyUp(x, z) - 0.3, fl + (t.ceil || 1.55)), len = 0.3 + r() * 0.7;
+          sb(x, ceil - len / 2, z, 0.16, len, 0.16, hash2(x, z) < 0.5 ? '#9c8f80' : '#8a7e70');
+        }
+      },
+      // a closed gate in the boundary hedge: where the wider world will join on later
+      trailhead(x, z, rot, label) {
+        const y = gy(x, z), g = pivot(root, x, y, z); g.rotation.y = rot;
+        for (const s of [-1.6, 1.6]) { box(g, 0.3, 2.0, 0.3, '#6d4c33', s, 1.0, 0); box(g, 0.4, 0.14, 0.4, '#5d4030', s, 2.05, 0); }
+        for (const h2 of [0.5, 1.0, 1.5]) box(g, 3.0, 0.14, 0.08, '#8d6e4c', 0, h2, 0);
+        const dg = box(g, 0.1, 1.2, 0.08, '#8d6e4c', 0, 1.0, 0); dg.rotation.z = 0.95;
+        box(g, 0.1, 1.4, 0.1, '#6d4c33', 2.4, 0.7, 0.4); box(g, 1.2, 0.34, 0.08, '#c49a6c', 2.7, 1.3, 0.4);
+        const sp = textSprite(label, 0.3); sp.position.set(x + Math.cos(rot) * 2.6, y + 1.95, z - Math.sin(rot) * 2.6); root.add(sp);
+        solid(x - Math.abs(Math.cos(rot)) * 1.8 - 0.2, z - Math.abs(Math.sin(rot)) * 1.8 - 0.2, x + Math.abs(Math.cos(rot)) * 1.8 + 0.2, z + Math.abs(Math.sin(rot)) * 1.8 + 0.2);
+      },
+      // a low, wide fountain: one basin, nothing around it to trip over
+      lowFountain(FX, FZ, R = 2.4) {
+        const y = gy(FX, FZ);
+        for (let k = 0; k < 28; k++) { const a = (k / 28) * Math.PI * 2; sb(FX + Math.cos(a) * R, y + 0.25, FZ + Math.sin(a) * R, 0.7, 0.5, 0.7, k % 2 ? '#c9c0b0' : '#bdb3a2'); }
+        const FW = waterize(new THREE.MeshLambertMaterial({ color: '#62b0e3', emissive: '#0b2a44', emissiveIntensity: 0.3 }), 'still');
+        box(root, R * 1.75, 0.06, R * 1.75, FW, FX, y + 0.38, FZ);
+        sb(FX, y + 0.7, FZ, 0.6, 1.0, 0.6, '#b3a998'); sb(FX, y + 1.25, FZ, 1.3, 0.14, 1.3, '#a69c8c'); box(root, 1.1, 0.05, 1.1, FW, FX, y + 1.34, FZ);
+        colliders.push({ x: FX, z: FZ, r: R + 0.3 });
+        const jets = [], g = pivot(root); g.userData.noBake = true;
+        for (let k = 0; k < 18; k++) jets.push(box(g, 0.12, 0.12, 0.12, k % 3 ? '#e3f4ff' : '#bfe6ff', FX, y + 1.4, FZ));
+        anims.push((t) => jets.forEach((j, k) => { const a = (k / jets.length) * Math.PI * 2, f = (t * 0.8 + (k % 3) * 0.33) % 1, rr = 0.15 + f * 1.4; j.position.set(FX + Math.cos(a) * rr, y + 1.4 + Math.sin(f * Math.PI) * 0.7 - f * 1.0, FZ + Math.sin(a) * rr); }));
+        K.taken.push([FX, FZ, R + 1]);
+      },
+      flies: [],
+      // the way home: two posts and a sign over the gap in the edge at the south
+      homeGate(K2, o = {}) {
+        const c = o.post || TH.gatePost || '#8d6e4c', top = o.top || TH.gateTop || '#6d4c33';
+        for (const sx of [-1, 1]) { const px = sx * GW, pz = 19.4, y = gy(px, pz - 1); sb(px, y + 1.1, pz, 0.7, 2.2, 0.7, c); sb(px, y + 2.28, pz, 0.86, 0.16, 0.86, top); solid(px - 0.4, pz - 0.4, px + 0.4, pz + 0.4); }
+        const y = gy(0, 18.4);
+        sb(0, y + 2.6, 19.4, GW * 2 + 0.6, 0.24, 0.3, top);
+        const sp = textSprite(TH.homeSign || '🏠 Home', 0.62); sp.position.set(0, y + 3.3, 19.8); root.add(sp);
+      },
+      butterflies(list) { for (const [cx, cz, n] of list) for (let k = 0; k < n; k++) K.flies.push([cx, cz]); },
+    };
+    // ---------- the plan dresses its park ----------
+    const dressed = plan.dress(K) || {};
+    if (TH.gate !== false) (TH.gate || K.homeGate)(K);
+    for (const rf of K.extraRoofs) roofs.push(rf);
+    // ---------- grass, flowers and leaf litter (lighter in the woods, thick in the meadows) ----------
+    const TUFT = [];
+    L.cells((i, j, x, z) => {
+      if (!T.inside(x, z) || L.kind(x, z) || L.deck(x, z) || L.tunnel(x, z)) return;
+      const hh = gyUp(x, z), look = (plan.tufts && plan.tufts(x, z, hh, L.zone(x, z), vnoise(x / 5, z / 5), L.crag(x, z))) || (L.crag(x, z) ? 'none' : 'lawn');
+      if (look === 'none') return;
+      const TL = (TH.tuftLooks || {})[look];
+      if (TL) {
+        for (let k = 0; k < (TL.n || 1); k++) {
+          if (r() > (TL.p ?? 0.5)) continue;
+          const tx = i + 0.1 + r() * 0.8, tz = j + 0.1 + r() * 0.8, th = (TL.h || [0.12, 0.08])[0] + r() * (TL.h || [0.12, 0.08])[1], w = TL.w || 0.1;
+          if (TL.cols) TUFT.push([tx, hh + th / 2, tz, w, th, w, TL.cols[Math.floor(r() * TL.cols.length)]]);
+          if (TL.fl && r() < TL.fl) TUFT.push([tx + 0.08, hh + th + 0.05, tz, TL.fw || 0.13, TL.fh || 0.11, TL.fw || 0.13, TL.flc[Math.floor(r() * TL.flc.length)]]);
+          if (TL.flat && r() < TL.flat.p) TUFT.push([tx, hh + 0.012, tz + 0.2, TL.flat.w || 0.3, 0.02, TL.flat.d || 0.22, TL.flat.cols[Math.floor(r() * TL.flat.cols.length)]]);
+        }
+        return;
+      }
+      const woods = look === 'woods', meadow = look === 'meadow', heath = look === 'heath';
+      const n = woods ? 2 : meadow ? 3 : heath ? 2 : 1;
+      const patch = hash2(Math.floor(x / 4) * 1.7, Math.floor(z / 4) * 2.3) < 0.38;
+      for (let k = 0; k < n; k++) {
+        if (r() > (meadow ? 0.6 : 0.5)) continue;
+        const tx = i + 0.1 + r() * 0.8, tz = j + 0.1 + r() * 0.8, th = meadow ? 0.18 + r() * 0.2 : heath ? 0.14 + r() * 0.12 : 0.12 + r() * 0.08;
+        TUFT.push([tx, hh + th / 2, tz, 0.1, th, 0.1, woods ? '#5b964a' : meadow ? (r() < 0.5 ? '#86b85a' : '#9cc463') : heath ? (r() < 0.5 ? '#8a9a5a' : '#7f9152') : '#6ba95a']);
+        const fr = heath ? 0.18 : patch ? (meadow ? 0.5 : 0.14) : meadow ? 0.05 : woods ? 0.04 : 0.02;
+        if (r() < fr) TUFT.push([tx + 0.08, hh + th + 0.05, tz, 0.13, 0.11, 0.13, heath ? ['#b07cc6', '#c792d8', '#9c6ab3'][Math.floor(r() * 3)] : ['#f06292', '#ffd54f', '#ffffff', '#ba68c8', '#ff8a65', '#64b5f6'][Math.floor(r() * (meadow ? 6 : 3))]]);
+        if (woods && r() < 0.25) TUFT.push([tx, hh + 0.012, tz + 0.2, 0.3, 0.02, 0.22, ['#c58b3c', '#a86b32', '#d6a24a'][Math.floor(r() * 3)]]);
+      }
+    });
+    // stones along the shore
+    const shoreRocks = [];
+    L.cells((i, j, x, z) => {
+      if (!T.inside(x, z) || L.kind(x, z) || L.deck(x, z) || L.zone(x, z) || L.tunnel(x, z)) return;
+      if (TH.shoreRocks === false || L.crag(x, z) || L.wlook(x, z) === 'void' || L.waterDist(x, z) > 1.1 || r() > 0.08 || keepClear(x, z)) return;
+      const rx = x + (r() - 0.5) * 0.3, rz = z + (r() - 0.5) * 0.3;
+      if (shoreRocks.some(([a, b]) => Math.hypot(a - rx, b - rz) < 2.6) || K.near(rx, rz, 1.4)) return;
+      shoreRocks.push([rx, rz]);
+      K.rock(rx, rz, 0.5 + r() * 0.3);
+    });
+    // ---------- sniff spots ----------
+    for (const [x, z, look, kind] of plan.spots || []) {
+      const s = addSpot(root, spots, colliders, x, z, kind, typeof look === 'function' ? look : spotLooks[look], 0.42);
+      s.group.position.y = gy(x, z);
+      s.group.userData.noBake = true;
+      if (L.covered(x, z)) colliders[colliders.length - 1].low = true;
+    }
+    // ---------- the land around and beyond: the theme draws it (woods, sea, mountains, sky…) ----------
+    const outside = (x, z, m) => { for (let a = -m; a <= m; a += 1) for (let b = -m; b <= m; b += 1) if (T.inside(x + a, z + b) || isHole(x + a, z + b)) return false; return true; };
+    { const FAR = []; if (TH.beyond) TH.beyond(K, FAR, outside); if (FAR.length) boxBatch(root, FAR); }
+    // ---------- tunnels: nothing up top sits over a roof (it would be in the way down below) ----------
+    for (let k = colliders.length - 1; k >= 0; k--) { const c = colliders[k]; if (c.under) continue; const cx = c.r !== undefined ? c.x : (c.x0 + c.x1) / 2, cz = c.r !== undefined ? c.z : (c.z0 + c.z1) / 2; if (L.covered(cx, cz) && !c.low) colliders.splice(k, 1); }
+    // ---------- little pockets you can never reach are closed off (so nothing turns up in them) ----------
+    const reach = new Set(), pockets = new Set();
+    {
+      const CG = new Map();
+      for (const c of colliders) { const a0 = Math.floor(c.r !== undefined ? c.x - c.r : c.x0), a1 = Math.floor(c.r !== undefined ? c.x + c.r : c.x1), b0 = Math.floor(c.r !== undefined ? c.z - c.r : c.z0), b1 = Math.floor(c.r !== undefined ? c.z + c.r : c.z1); if ((a1 - a0) * (b1 - b0) > 4000) continue; for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) { const kk = a * 4096 + b; if (!CG.has(kk)) CG.set(kk, []); CG.get(kk).push(c); } }
+      const hitC = (x, z) => (CG.get(Math.floor(x) * 4096 + Math.floor(z)) || []).some((c) => (c.r !== undefined ? (x - c.x) ** 2 + (z - c.z) ** 2 < c.r * c.r : x > c.x0 && x < c.x1 && z > c.z0 && z < c.z1)) || L.crag(x, z);
+      const open = (i, j) => T.inside(i + 0.5, j + 0.5) && !hitC(i + 0.5, j + 0.5);
+      const key = (i, j, lv) => (i * 4096 + j) * 2 + lv;
+      const lay = (i, j, ref) => { const lo = gy(i + 0.5, j + 0.5), u = gyUp(i + 0.5, j + 0.5); if (u - lo < 0.6) return [lo, 0]; return Math.abs(ref - u) < Math.abs(ref - lo) ? [u, 1] : [lo, 0]; };
+      const [si, sj] = plan.startCell || [0, 17];
+      const st = [[si, sj, gy(si + 0.5, sj + 0.5), 0]];
+      reach.add(key(si, sj, 0));
+      while (st.length) {
+        const [i, j, hh] = st.pop();
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const ni = i + a, nj = j + b;
+          if (!T.inside(ni + 0.5, nj + 0.5)) continue;
+          const [nh, lv] = lay(ni, nj, hh);
+          const kk = key(ni, nj, lv);
+          if (reach.has(kk) || Math.abs(nh - hh) > 0.45 || (lv === 0 && !open(ni, nj))) continue;
+          reach.add(kk); st.push([ni, nj, nh, lv]);
+        }
+      }
+      for (let i = L.X0; i < L.X1; i++) for (let j = L.Z0; j < L.Z1; j++) if (open(i, j) && !reach.has(key(i, j, 0)) && !L.covered(i + 0.5, j + 0.5)) pockets.add(i * 4096 + j);
+    }
+    // ---------- everything plain becomes one mesh ----------
+    boxBatch(root, SB);
+    boxBatch(root, HEDGE);
+    boxBatch(root, TUFT);
+    boxBatch(root, REED);
+    bakeStatic(root);
+    const flies = [];
+    { const g = pivot(root); g.userData.noBake = true;
+      for (const [cx, cz] of K.flies) {
+        const b = pivot(g), col = ['#fff176', '#ffffff', '#ffb74d', '#ce93d8', '#81d4fa'][Math.floor(r() * 5)];
+        const Lw = box(b, 0.16, 0.02, 0.14, col, -0.08, 0, 0), Rw = box(b, 0.16, 0.02, 0.14, col, 0.08, 0, 0); box(b, 0.03, 0.03, 0.12, '#3b2a1e', 0, 0, 0);
+        flies.push({ b, L: Lw, R: Rw, cx, cz, o: r() * 10, s: 0.6 + r() * 0.5, rr: 1.5 + r() * 2.5, y: gyUp(cx, cz) });
+      } }
+    const anim = (t) => {
+      anims.forEach((f) => f(t));
+      fallFX.forEach((p) => { const f = (t * 1.2 + p.o) % 1; p.m.position.set(p.x, p.y0 - f * p.h, p.z + 0.1); });
+      for (const f of flies) {
+        const a = t * f.s + f.o, x = f.cx + Math.cos(a) * f.rr + Math.sin(a * 2.3) * 0.6, z = f.cz + Math.sin(a * 0.8) * f.rr;
+        f.b.position.set(x, f.y + 0.7 + Math.sin(a * 3.1) * 0.25, z);
+        f.b.rotation.y = -a;
+        const w = Math.sin(t * 18 + f.o) * 0.9; f.L.rotation.z = w; f.R.rotation.z = -w;
+      }
+    };
+    // the closed walk the neighbours take (every other point of the plan's loop path)
+    const loopLine = L.paths[plan.loopPath || 0].pts, LP = [];
+    for (let k = 0; k < loopLine.length - 1; k += 2) LP.push(loopLine[k]);
+    if (!L.paths[plan.loopPath || 0].closed) LP.push(...LP.slice().reverse());
+    const shoreList = [];
+    L.cells((i, j, x, z) => {
+      if (!T.inside(x, z) || L.deck(x, z) || L.zone(x, z) || L.tunnel(x, z)) return;
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (isHole(x + a, z + b) && L.wkind(x + a, z + b) !== 'creek' && Math.abs(gy(x, z) - L.water(x + a, z + b)) < 0.8) { shoreList.push([x, z, x + a, z + b]); break; }
+    });
+    const shore = (pos) => {
+      let best = null, bd = Infinity;
+      for (const [x, z, wx, wz] of shoreList) { const d = Math.hypot(x - pos.x, z - pos.z); if (d < bd) { bd = d; best = [x, z, wx, wz]; } }
+      if (!best) return null;
+      const [x, z, wx, wz] = best;
+      const p = new V3(x + (wx - x) * 0.3, 0, z + (wz - z) * 0.3);
+      p.center = new V3(wx, 0, wz);
+      return p;
+    };
+    const solidAt = (x, z) => pockets.has(Math.floor(x) * 4096 + Math.floor(z)) || L.crag(x, z) || (dressed.solid ? dressed.solid(x, z) : false);
+    return Object.assign({
+      colliders, spots, water: dressed.water, ponds: (dressed.ponds && dressed.ponds.length ? dressed.ponds : plan.ducks || autoPonds()), onPath: (x, z) => { const k = L.kind(x, z); return !!k && !/Edge$/.test(k) && k !== 'bed'; },
+      loop: { x: 11, z0: -11, z1: 11, pts: LP }, vendors: dressed.vendors || [], q: dressed.q || {}, noAutoSeats: true, clearance: true, solid: solidAt,
+      height: T.height, upper: T.upper, inside: T.inside, bbox: T.bbox, roofs, secrets: plan.secrets, exit: plan.exit || { x: 0, z: 20.2 },
+      lookout: plan.lookout, isWater: (x, z) => isHole(x, z), shore, anim,
+      trickSpots: plan.trickSpots, meet: plan.meet, mapVer: plan.mapVer, spawn: plan.spawn, wildPlan: plan.id, range: plan.range,
+      env: plan.env, fog: plan.fog,
+      reachable: (x, z) => reach.has((Math.floor(x) * 4096 + Math.floor(z)) * 2) || reach.has((Math.floor(x) * 4096 + Math.floor(z)) * 2 + 1),
+      land: L,
+    }, dressed.extra || {});
+  }
+
+
+  // ---------- the wild places' shared kit: things several places use, placed on the ground where they stand ----------
+  // a vendor's stall standing on the ground
+  function wStall(K, id, x, z, rot, o) { const v = stall(K.root, K.colliders, id, x, z, rot, o); v.group.position.y = K.gy(x, z); K.taken.push([x, z, 2.2]); return v; }
+  // a trough to drink from (returns the place's water)
+  function wTrough(K, x, z) {
+    const y = K.gy(x, z);
+    K.sb(x, y + 0.2, z, 1.2, 0.4, 0.6, '#8d6e4c'); K.box(1.0, 0.04, 0.42, M.water, x, y + 0.39, z);
+    K.sb(x, y + 0.05, z + 0.65, 0.44, 0.1, 0.44, '#8d6e4c'); K.box(0.32, 0.03, 0.32, M.water, x, y + 0.1, z + 0.65);
+    const d = emojiSprite('💧', 0.45); d.position.set(x, y + 1.55, z); K.root.add(d);
+    K.round(x, z, 0.45); K.taken.push([x, z, 1.4]);
+    return { pos: new V3(x, 0, z), bowl: new V3(x, 0, z + 0.65), taken: null };
+  }
+  // a sniff spot on the ground (look: a spotLooks name or a builder)
+  function wSpot(K, x, z, kind, look, r = 0.42, y) {
+    const s = addSpot(K.root, K.spots, K.colliders, x, z, kind, typeof look === 'function' ? look : spotLooks[look], r);
+    s.group.position.y = y !== undefined ? y : K.gy(x, z);
+    s.group.userData.noBake = true;
+    K.taken.push([x, z, 1.2]);
+    return s;
+  }
+  function wCritter(K, kind, x, z, rot = 0, col) { const g = buildCritter(kind, col); g.position.set(x, K.gy(x, z), z); g.rotation.y = rot; K.root.add(g); return g; }
+  // trees of the wild places (s: size). Each pushes its own collider.
+  function wPine(K, x, z, s = 1, o = {}) {
+    const y = K.gy(x, z), c = o.cols || ['#2e6b3a', '#357a42', '#3f8a4c'], snow = o.snow;
+    K.sb(x, y + 0.6 * s, z, 0.34 * s, 1.2 * s, 0.34 * s, o.trunk || '#6d4c33');
+    [[2.0, 0.8, 1.3], [1.55, 0.75, 2.05], [1.1, 0.7, 2.75], [0.6, 0.6, 3.35]].forEach(([w, h, yy], k) => {
+      K.sb(x, y + yy * s, z, w * s, h * s, w * s, c[k % c.length]);
+      if (snow) K.sb(x, y + (yy + h / 2) * s + 0.02, z, w * s * 0.86, 0.1 * s, w * s * 0.86, '#f4f8fd');
+    });
+    if (!o.noCol) K.round(x, z, 0.32 * Math.max(1, s));
+    K.taken.push([x, z, 1.4 * s]);
+  }
+  function wLarch(K, x, z, s = 1) { wPine(K, x, z, s, { cols: ['#5f9a3e', '#6aa646', '#78b04f'] }); }
+  function wBirchy(K, x, z, s = 1) { const y = K.gy(x, z); birchTree(K.root, x, y, z, K.r, s); K.round(x, z, 0.3); K.taken.push([x, z, 1.4]); }
+  // a little wooden chalet with a pitched roof (faces +z before rotating); a door you can't use
+  function wChalet(K, x, z, rot, o = {}) {
+    const y = o.y !== undefined ? o.y : K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot;
+    const w = o.w || 4, d = o.d || 4.4, h = o.h || 2.6, wall = o.wall || '#a1785a', roof = o.roof || '#7a4a2c';
+    box(g, w + 0.4, 0.5, d + 0.4, '#9e9a92', 0, 0.25, 0);
+    box(g, w, h, d, wall, 0, 0.5 + h / 2, 0);
+    for (let k = 0; k < 4; k++) box(g, w + 0.6 - k * (w / 4), 0.45, d + 0.6, k ? roof : shade(roof, 0.85), 0, 0.5 + h + 0.22 + k * 0.42, 0);
+    if (o.snow) box(g, w * 0.4, 0.12, d + 0.62, '#f4f8fd', 0, 0.5 + h + 1.75, 0);
+    box(g, 0.9, 1.5, 0.08, '#5d4037', w * 0.18, 1.25, d / 2 + 0.02);
+    for (const wx of [-w * 0.27]) { box(g, 0.8, 0.75, 0.06, '#ffffff', wx, 1.75, d / 2 + 0.03); box(g, 0.62, 0.58, 0.07, M.window, wx, 1.75, d / 2 + 0.04); box(g, 1.0, 0.24, 0.24, '#e57373', wx, 1.3, d / 2 + 0.14); }
+    box(g, 0.5, 1.1, 0.5, '#8d8d8d', w * 0.3, 0.5 + h + 1.4, -d * 0.2);
+    const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot)), hw = (c * w + s * d) / 2 + 0.2, hd = (s * w + c * d) / 2 + 0.2;
+    K.solid(x - hw, z - hd, x + hw, z + hd);
+    K.taken.push([x, z, Math.max(w, d)]);
+    return g;
+  }
+  // far away: rows of mountains on the horizon (snowy tops), seen past the edge of the place
+  function wRanges(K, FAR, o = {}) {
+    const L = K.L, cx = (L.X0 + L.X1) / 2, cz = (L.Z0 + L.Z1) / 2, r = K.r;
+    const n = o.n || 26, d0 = o.d0 || 170, d1 = o.d1 || 260;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + r() * 0.2, d = d0 + r() * (d1 - d0), x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+      if (o.skip && o.skip(a)) continue;
+      const W0 = 70 + r() * 70, H0 = (o.h || 45) + r() * (o.hv || 50), tiers = 12;
+      for (let t = 0; t < tiers; t++) {
+        const f = 1 - t / tiers, w = W0 * f * (0.9 + r() * 0.2), hh = H0 / tiers, y = hh * t + hh / 2;
+        const col = y > H0 * (o.snowAt || 0.62) ? (t % 2 ? '#f1f5fa' : '#e3eaf2') : y > H0 * 0.3 ? (t % 2 ? '#8d939c' : '#99a0a8') : (t % 2 ? (o.lowA || '#5f8f54') : (o.lowB || '#678f58'));
+        FAR.push([x + (r() - 0.5) * 4, y, z + (r() - 0.5) * 4, w, hh, w * (0.7 + r() * 0.3), col]);
+      }
+    }
+  }
+  // woods round the edge: tree crowns standing on the outer ground
+  function wWoods(K, FAR, outside, o = {}) {
+    const L = K.L, r = K.r, n = o.n || 600, cols = o.cols || ['#2f6a3a', '#357a42', '#2a5f34', '#3b7f45'];
+    for (let k = 0, made = 0; k < n * 4 && made < n; k++) {
+      const x = L.X0 - 30 + r() * (L.X1 - L.X0 + 60), z = L.Z0 - 30 + r() * (L.Z1 - L.Z0 + 60);
+      if (o.keep && !o.keep(x, z)) continue;
+      if (!outside(x, z, 2)) continue;
+      const s = 1 + r() * 0.8, y = o.y ? o.y(x, z) : 0;
+      if (o.pine !== false) { FAR.push([x, y + 0.8 * s, z, 0.4 * s, 1.6 * s, 0.4 * s, '#5d4030']); for (const [w, h, yy] of [[2.2, 0.9, 1.6], [1.6, 0.9, 2.4], [1.0, 0.8, 3.2]]) FAR.push([x, y + yy * s, z, w * s, h * s, w * s, cols[(made + yy * 3) % cols.length | 0]]); }
+      else { FAR.push([x, y + 0.9 * s, z, 0.5 * s, 1.8 * s, 0.5 * s, '#5d4030']); FAR.push([x, y + 2.6 * s, z, 3 * s, 2.2 * s, 3 * s, cols[made % cols.length]]); }
+      made++;
+    }
+  }
+
+  // ---------- Whispering Forest, plan A: "The Ravine" ----------
+  // An old forest on two rims of a deep ravine. A river runs at the bottom and vanishes into a swallow hole at the
+  // south end. A path zig-zags down the east wall to the ravine floor, where stepping stones reach an island glade.
+  // High above the Narrows a rope bridge joins the rims. In the north the ravine ends in a waterfall, with a cave
+  // behind the falling water; wooden stairs go down the west wall to it. On the west rim stands the great hollow tree.
+  const FOREST_A = (() => {
+    const N = pkNoise(29);
+    const AX = [[0, -22], [1, -45], [0, -62], [-5, -78], [-6, -96], [-2, -114], [3, -128], [2, -142]];
+    const axD = (x, z) => { let best = Infinity, bz = 0; for (let k = 0; k < AX.length - 1; k++) { const [ax, az] = AX[k], [bx, bz2] = AX[k + 1]; const dx = bx - ax, dz = bz2 - az, L2 = dx * dx + dz * dz, t = clamp(((x - ax) * dx + (z - az) * dz) / L2, 0, 1), d = Math.hypot(x - ax - dx * t, z - az - dz * t); if (d < best) { best = d; bz = az + dz * t; } } return [best, bz]; };
+    const plateau = (x, z) => 1.0 + 1.6 * N.fbm(x / 24, z / 24, 3) + clamp(-x / 45, 0, 1) * 2.2 + clamp(-z / 140, 0, 1) * 1.2;
+    const FLOOR = -6.2;
+    const ground = (x, z) => {
+      const p = plateau(x, z), [d, az] = axD(x, z);
+      const depth = clamp((-22 - az) / 5, 0, 1) * clamp((az + 148) / 4, 0, 1);
+      const narrows = Math.exp(-(((az + 78) / 5) ** 2));
+      const fw = 5.5 - 2.5 * narrows + 1.2 * N.fbm(z / 11, 3, 1), rw = 13 - 2 * narrows;
+      const w = d <= fw ? 1 : d >= rw ? 0 : 1 - (d - fw) / (rw - fw);
+      const rough = d > fw && d < rw ? 0.5 * (hash2(Math.floor(x) * 1.1, Math.floor(z) * 0.9) - 0.5) : 0;
+      return p - depth * w * (p - FLOOR) + rough;
+    };
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    const G = (pts) => pts.map(([x, z]) => +ground(x, z).toFixed(2));
+    // the zig-zag down the east wall (x across the wall gives the height)
+    const descent = [[15, -26], [12.6, -31], [8.7, -50], [6.2, -36], [3.5, -33]];
+    const dH = [plateau(15, -26), plateau(12.6, -31) - 0.3, -3.1, -5.9, FLOOR];
+    // the stairs down the west wall to the waterfall pool
+    const stairs = [[-22, -100], [-17, -101], [-12.6, -124], [-9.6, -112], [-6, -128], [-3, -133]];
+    const sH = [plateau(-22, -100), plateau(-17, -101) - 0.4, -2.0, -3.9, FLOOR, FLOOR];
+    const BR = WR(-17.5, -79.3, 7.5, -76.7);
+    const LOOP = [[0, 18], [14, 6], [20, -20], [17, -50], [14, -74], [11, -78], [7, -78], [-5, -78], [-17, -78], [-21, -78], [-24, -72], [-22, -40], [-16, -14], [-8, 6], [0, 18]];
+    const LOOP_H = LOOP.map(([x, z], k) => (k >= 5 && k <= 9 ? 2.4 : +plateau(x, z).toFixed(2)));
+    const GLADE_E = [1.6, -54], GLADE_W = [-42, -62], GLADE_N = [24, -124], TREE = [-36, -100];
+    const plan = {
+      id: 'a', loc: 'forest', seed: 37, mapVer: 1, gateW: 3,
+      X0: -64, X1: 64, Z0: -160, Z1: 23,
+      outline: [[-4, 19], [-24, 19], [-46, 8], [-58, -20], [-62, -60], [-60, -110], [-50, -146], [-24, -156], [10, -158], [38, -150], [56, -124], [62, -80], [60, -36], [50, 0], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => slope(x, z) > 0.5,
+      lakes: [
+        { id: 'narrows', rect: BR, level: FLOOR - 0.3, steepBanks: true },
+        { id: 'pool', lobes: [{ x: 2, z: -138, rx: 5.6, rz: 4.6, a: 0.8 }], level: FLOOR - 0.15 },
+        { id: 'isle', lobes: [{ x: 1.4, z: -54, rx: 5.2, rz: 6.5, a: 2 }], level: FLOOR - 0.25, islands: [{ x: 1.6, z: -54, r: 3.2 }] },
+        { id: 'swallow', lobes: [{ x: 0.5, z: -25.5, rx: 3.6, rz: 2.4, a: 1 }], level: FLOOR - 0.2 },
+      ],
+      creeks: [{ pts: [[2, -133], [3, -128], [-2, -114], [-6, -96], [-5, -81]], w: 3, top: FLOOR - 0.15, bottom: FLOOR - 0.3 }, { pts: [[-4.5, -74], [-1, -64], [0.6, -59]], w: 3, top: FLOOR - 0.25, bottom: FLOOR - 0.35 }, { pts: [[1.2, -48.5], [1, -40], [0.6, -28]], w: 3, top: FLOOR - 0.3, bottom: FLOOR - 0.4 }],
+      paths: [
+        { id: 'loop', pts: LOOP, hs: LOOP_H, closed: true, w: 2.0, kind: 'dirt' },
+        { id: 'descent', pts: descent, hs: dH, w: 1.8, kind: 'dirt' },
+        { id: 'floor', pts: [[3.5, -33], [4.6, -44], [7.6, -54], [5.2, -60], [3.2, -67], [0.4, -73]], hs: [FLOOR, FLOOR, FLOOR, FLOOR, FLOOR, FLOOR], w: 1.8, kind: 'dirt' },
+        { id: 'north', pts: [[13, -76.5], [16, -98], [22, -118], [24, -124]], w: 1.6, kind: 'dirt' },
+        { id: 'westrim', pts: [[-19, -78], [-22, -92], [-22, -104], [TREE[0] + 4, TREE[1] + 2]], w: 1.6, kind: 'dirt' },
+        { id: 'stairs', pts: stairs, hs: sH, w: 1.8, kind: 'boards', walls: 0, flatten: true },
+        { id: 'deer', pts: [[-22, -40], [-30, -46], [-38, -56], [GLADE_W[0], GLADE_W[1]]], w: 1.1, kind: 'dirt', edge: false },
+        { id: 'pool', pts: [[-4, -134], [-1, -133], [4.4, -132.6], [8.2, -134.2]], hs: [FLOOR, FLOOR, FLOOR, FLOOR], w: 1.6, kind: 'dirt' },
+      ],
+      flats: [
+        { rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 },
+        { rect: WR(BR.x1, -81, BR.x1 + 6, -75), h: 2.4, soft: 0 },
+        { rect: WR(BR.x0 - 6, -81, BR.x0, -75), h: 2.4, soft: 0 },
+        { c: [GLADE_W[0], GLADE_W[1], 4.6], h: plateau(GLADE_W[0], GLADE_W[1]), soft: 3 },
+        { c: [GLADE_N[0], GLADE_N[1], 5], h: plateau(GLADE_N[0], GLADE_N[1]), soft: 3 },
+        { c: [TREE[0], TREE[1], 6.5], h: plateau(TREE[0], TREE[1]), soft: 3 },
+      ],
+      decks: [
+        { kind: 'bridge', rect: BR, axis: 'x', h: 2.4 },
+        { kind: 'stones', rect: WR(4.4, -55.2, 7.0, -52.8) },
+      ],
+      tunnels: [{ id: 'waterfall', pts: [[7.4, -133.4], [9.4, -138], [10.2, -141], [8.4, -144.5]], w: 2.8, floors: [FLOOR, FLOOR, FLOOR, FLOOR], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.8, rooms: [{ x: 6.4, z: -146, r: 2.4, floor: FLOOR, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[GLADE_E[0], GLADE_E[1], 'glade E'], [GLADE_W[0], GLADE_W[1], 'glade W'], [GLADE_N[0], GLADE_N[1], 'glade N'], [TREE[0], TREE[1], 'tree'], [6.4, -146, 'falls cave'], [-5, -78, 'bridge'], [8.7, -50, 'hairpin'], [-6, -128, 'stairs']];
+    Object.assign(plan, { GLADE_E, GLADE_W, GLADE_N, TREE, BR, FLOOR, G });
+    return plan;
+  })();
+  // ---------- Whispering Forest, plan B: "Lake of Mists" ----------
+  // Old woods round a still lake. From the gate a boardwalk zig-zags over a bog of tussocks; another runs out over the
+  // water to a wooded island (a glade). On the north shore a granite cliff stands with a waterfall pouring into the lake
+  // and a cave behind it. West, the Boulder Hill: mossy giants and old stone steps up to a ruined tower. Deep in the
+  // north-east woods the great hollow tree; on the cliff top by the creek, the fairy stones.
+  const FOREST_B = (() => {
+    const N = pkNoise(31);
+    const GRANITE = pkBlob(2, -104, 30, 0.14, 7, 34, 1.35, 0.72);
+    const LIFT = clamp;
+    void LIFT;
+    const ground = (x, z) => 0.5 + 1.2 * N.fbm(x / 22, z / 22, 3) + 0.6 * N.fbm(x / 7 + 3, z / 7, 2) * 0.4;
+    const ISLE = [-9, -62], TOWER = [-40, -50], TREE = [40, -88], GLADE_N = [-16, -104], GLADE_W = [-27, -38];
+    // the steps up Boulder Hill: once round the hill, climbing to the top
+    const HILL = { x: TOWER[0], z: TOWER[1], r: 16, h: 6.6 };
+    const steps = [], stepH = [];
+    for (let k = 0; k <= 30; k++) { const t = k / 30, a = Math.PI * 0.2 + t * Math.PI * 2.2, r = 15.4 - 12.6 * t; steps.push([+(HILL.x + Math.cos(a) * r).toFixed(2), +(HILL.z + Math.sin(a) * r).toFixed(2)]); stepH.push(0); }
+    const plan = {
+      id: 'b', loc: 'forest', seed: 43, mapVer: 1, gateW: 3,
+      X0: -64, X1: 64, Z0: -140, Z1: 23,
+      outline: [[-4, 19], [-26, 19], [-48, 6], [-60, -26], [-60, -76], [-52, -112], [-30, -134], [4, -138], [36, -130], [56, -104], [62, -60], [58, -20], [46, 4], [26, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      plateaus: [{ id: 'granite', poly: GRANITE, h: 7.2, rim: 30, smooth: true, top: 0.6, cliff: pkArcs(GRANITE, 2, -104, [[Math.PI * 0.18, Math.PI * 0.82]]), face: ['#8f8a84', '#9a958e'] }],
+      hills: [HILL],
+      steep: (x, z) => { const d = Math.hypot(x - HILL.x, z - HILL.z); return d < HILL.r * 0.92 && d > 3.6; },
+      lakes: [
+        { id: 'lake', lobes: [{ x: 0, z: -58, rx: 25, rz: 15, a: 0.4 }, { x: 18, z: -44, rx: 11, rz: 8, a: 1.7 }, { x: -14, z: -70, rx: 10, rz: 7, a: 2.2 }], level: -0.45, islands: [{ x: ISLE[0], z: ISLE[1], r: 4.6 }] },
+        { id: 'bog', lobes: [{ x: 22, z: -8, rx: 13, rz: 7, a: 0.9 }], level: -0.15, islands: [{ x: 16, z: -6, r: 1.3 }, { x: 25, z: -11, r: 1.6 }, { x: 30, z: -5, r: 1.1 }, { x: 20, z: -12, r: 1 }] },
+      ],
+      creeks: [{ pts: [[-30, -126], [-16, -116], [-2, -104], [3, -88]], w: 2.2, top: 6.9, bottom: 6.4 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [8, 8], [10, -2], [36, -16], [40, -36], [38, -66], [30, -84], [18, -96], [GLADE_N[0] + 4, GLADE_N[1] + 3], [-30, -96], [-44, -76], [-50, -48], [-40, -24], [-20, -10], [-6, 6], [0, 18]], closed: true, w: 2.0, kind: 'dirt' },
+        { id: 'steps', pts: steps, hs: stepH, w: 1.6, kind: 'gravel', flatten: false },
+        { id: 'isle', pts: [[-4, -32], [-4, -44]], w: 1.6, kind: 'dirt' },
+        { id: 'tree', pts: [[30, -84], [36, -84], [TREE[0] - 3, TREE[1] + 2]], w: 1.4, kind: 'dirt' },
+        { id: 'falls', pts: [[18, -96], [12, -86], [8, -79.5]], w: 1.4, kind: 'dirt', edge: false },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }],
+      decks: [
+        { kind: 'boardwalk', rect: WR(9.2, -5.2, 13, -3.6) }, { kind: 'boardwalk', rect: WR(12, -12.8, 13.6, -3.6) }, { kind: 'boardwalk', rect: WR(12, -12.8, 22, -11.2) },
+        { kind: 'boardwalk', rect: WR(20.4, -16.4, 22, -11.2) }, { kind: 'boardwalk', rect: WR(20.4, -16.4, 33, -14.8) },
+        { kind: 'boardwalk', rect: WR(-4.8, -58.6, -3.2, -43) }, { kind: 'boardwalk', rect: WR(-6.4, -59.4, -3.2, -57.8) },
+        { kind: 'stones', rect: WR(6.6, -80.6, 9.4, -78.4) },
+      ],
+      tunnels: [{ id: 'waterfall', pts: [[7, -81.4], [8.6, -86], [6.8, -90]], w: 2.6, floors: [0.1, 0.1, 0.1], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.8, rooms: [{ x: 5.2, z: -91, r: 2.6, floor: 0.1, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    // the steps rise with the hill: each point at the hill's height there, plus a little so the stairs sit proud
+    const bump = (x, z) => { const d = Math.hypot((x - HILL.x) / HILL.r, (z - HILL.z) / HILL.r); return d >= 1 ? 0 : HILL.h * (0.5 + 0.5 * Math.cos(Math.PI * d)); };
+    plan.paths[1].hs = steps.map(([x, z]) => +(ground(x, z) + bump(x, z)).toFixed(2));
+    plan.marks = [[ISLE[0], ISLE[1], 'isle'], [TOWER[0], TOWER[1], 'tower'], [TREE[0], TREE[1], 'tree'], [GLADE_N[0], GLADE_N[1], 'glade N'], [GLADE_W[0], GLADE_W[1], 'glade W'], [5.2, -91, 'falls cave'], [26, -15.6, 'bog end']];
+    Object.assign(plan, { ISLE, TOWER, TREE, GLADE_N, GLADE_W, GRANITE, HILL });
+    return plan;
+  })();
+
+  // ---------- Whispering Forest: the look and the things in it ----------
+  const FOREST_THEME = {
+    grass: ['#5f9a4a', '#56904a', '#67a252'], outside: '#4f7d3c', outsideB: '#4a7538',
+    side: '#5f7a42', rock: '#7d7468', stair: '#9c8a6c', stairSide: '#8a7a5e', face: ['#857c70', '#7a7266'], earth: '#6d5a3e', lift: 0.012,
+    kinds: { dirt: ['#9c8460', '#93795a', '#a38a66'], dirtEdge: ['#6f9450', '#68904a', '#77995a'], boards: ['#9a7350', '#8f6a49', '#a37b56'], gravel: ['#b8a88a', '#ae9e80', '#c0b292'] },
+    // the ravine's walls: rock with moss and ferns growing out of it
+    crag: (x, z, hh, j) => (j < 0.3 ? '#7f8a68' : j < 0.6 ? '#8a8878' : j < 0.85 ? '#7a8060' : '#94907f'),
+    cragSide: (x, z) => (hash2(x, z) < 0.25 ? '#66704f' : hash2(x, z) < 0.6 ? '#7c766a' : '#716b60'),
+    deepSide: '#6f6656',
+    edge: 'pines', edgeLeaf: '#2a5f34',
+    water: { deep: '#2f6f86', mid: '#3d8299', shallow: '#5aa0a8', creek: '#6cb4c0', bed: '#4f4a3a', bed2: '#463f32' },
+    gatePost: '#5d4037', gateTop: '#4e342e',
+    tuftLooks: {
+      woods: { n: 2, p: 0.5, h: [0.12, 0.12], cols: ['#4f8a40', '#5b964a', '#467f3a'], fl: 0.03, flc: ['#ffffff', '#fff59d'], flat: { p: 0.3, cols: ['#a3763c', '#8d6530', '#b98a46'] } },
+      ferns: { n: 2, p: 0.55, h: [0.2, 0.18], w: 0.16, cols: ['#4f9a45', '#5aa650', '#468c3f'], fl: 0.02, flc: ['#e53935'] },
+      moss: { n: 1, p: 0.45, h: [0.04, 0.04], w: 0.3, cols: ['#6f9a52', '#67924c', '#77a258'] },
+      glade: { n: 3, p: 0.6, h: [0.14, 0.14], cols: ['#7fb85e', '#8cc066', '#76b056'], fl: 0.3, flc: ['#ffffff', '#fff59d', '#f8bbd0', '#ce93d8'] },
+    },
+    beyond: (K, FAR, outside) => wWoods(K, FAR, outside, { n: 900 }),
+  };
+  // a forest tree: tall spruce, or a beech with a round crown (pushes its own collider)
+  function forestTree(K, x, z, s = 1) {
+    if (K.r() < 0.7) wPine(K, x, z, s * 1.15, { cols: ['#2a5f34', '#2f6a3a', '#357442'] });
+    else { const y = K.gy(x, z); oakTree(K.root, x, y, z, K.r, s * 1.05); K.round(x, z, 0.4); K.taken.push([x, z, 1.6]); }
+  }
+  // a hidden glade: a soft beam of light, a ring of mushrooms, a stump to sniff
+  function forestGlade(K, q, id, x, z) {
+    const y = K.gy(x, z);
+    const beam = new THREE.Mesh(geo(2.2, 7, 2.2), new THREE.MeshBasicMaterial({ color: '#fff7c2', transparent: true, opacity: 0.12, depthWrite: false }));
+    beam.position.set(x, y + 3.5, z); beam.userData.noBake = true; K.root.add(beam);
+    q.glades.push({ id, x, z, r: 2.6, beam });
+    [[-1.4, -1.2], [1.3, -1.4], [1.5, 1.1], [-1.2, 1.5], [0.2, -1.9], [-1.9, 0.1]].forEach(([dx, dz], k) => { const yy = K.gy(x + dx, z + dz); K.sb(x + dx, yy + 0.09, z + dz, 0.08, 0.18, 0.08, '#efe6d8'); K.sb(x + dx, yy + 0.2, z + dz, 0.2, 0.08, 0.2, k % 2 ? '#e53935' : '#8d6e63'); });
+    wSpot(K, x + 0.7, z - 0.5, 'glade', 'stump', 0.4);
+    K.butterflies([[x, z, 3]]);
+    K.taken.push([x, z, 4]);
+  }
+  // the fairy portal: a ring of crystal that only shows once you carry a fairy ring stone (game.js)
+  function forestPortal(K, q, x, z) {
+    const y = K.gy(x, z), pg = pivot(K.root, x, y, z); pg.userData.noBake = true;
+    const ring = pivot(pg, 0, 1.3, 0);
+    for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2; box(ring, 0.2, 0.2, 0.2, k % 2 ? M.crystal : M.orb, Math.sin(a) * 1.0, Math.cos(a) * 1.0, 0); }
+    const inner = new THREE.Mesh(geo(1.5, 1.5, 0.05), new THREE.MeshBasicMaterial({ color: '#e1bee7', transparent: true, opacity: 0.45, depthWrite: false })); inner.position.y = 1.3; pg.add(inner);
+    pg.visible = false;
+    q.portal = { group: pg, ring, pos: new V3(x, y, z + 0.4) };
+    // standing stones round it (always there)
+    for (let k = 0; k < 7; k++) { const a = (k / 7) * Math.PI * 2 + 0.3, sx = x + Math.cos(a) * 3.2, sz = z + Math.sin(a) * 3.2; if (Math.abs(Math.sin(a) - 1) < 0.25) continue; const yy = K.gy(sx, sz); K.sb(sx, yy + 0.7, sz, 0.6, 1.4 + (k % 3) * 0.3, 0.5, k % 2 ? '#9e9a92' : '#a8a49c'); K.sb(sx, yy + 1.5 + (k % 3) * 0.3, sz, 0.66, 0.14, 0.56, '#7cb342'); K.round(sx, sz, 0.38); }
+  }
+  // squirrels, fireflies at night, an owl, snails in the rain
+  function forestCritters(K, q, near, centres) {
+    for (const [px, pz] of centres) {
+      let best = null, bd = Infinity;
+      for (const t of near) { const d = Math.hypot(t[0] - px, t[1] - pz); if (d < bd) { bd = d; best = t; } }
+      if (!best) continue;
+      const sq = buildCritter('squirrel'), ty = K.gy(best[0], best[1]);
+      const tree = new V3(best[0], ty, best[1]);
+      sq.position.set(tree.x + 0.6, ty, tree.z + 0.4); K.root.add(sq);
+      q.squirrels.push({ g: sq, tree, t: K.r() * 4, state: 'ground', target: null, spotted: false });
+    }
+    const N = 60, ff = new THREE.InstancedMesh(geo(0.07, 0.07, 0.07), M.firefly, N), base = [];
+    for (let k = 0; k < N; k++) { const [cx, cz] = centres[k % centres.length], a = K.r() * 6.283, d = 1 + K.r() * 9, x = cx + Math.sin(a) * d, z = cz + Math.cos(a) * d; base.push([x, (K.T.inside(x, z) ? K.gyUp(x, z) : 0) + 0.5 + K.r() * 1.5, z, K.r() * 6]); }
+    ff.visible = false; ff.frustumCulled = false; ff.userData.noBake = true; K.root.add(ff);
+    q.fireflies = { mesh: ff, base };
+    const ot = near[Math.floor(K.r() * near.length)] || [0, 0, 1];
+    q.owl = emojiSprite('🦉', 0.55); q.owl.position.set(ot[0], K.gy(ot[0], ot[1]) + 3.4, ot[1]); q.owl.visible = false; K.root.add(q.owl);
+    q.snails = pivot(K.root); q.snails.userData.noBake = true;
+    for (let k = 0; k < 6; k++) { const [cx, cz] = centres[k % centres.length], s = emojiSprite('🐌', 0.3), x = cx + (K.r() - 0.5) * 6, z = cz + (K.r() - 0.5) * 6; s.position.set(x, (K.T.inside(x, z) ? K.gy(x, z) : 0) + 0.18, z); q.snails.add(s); }
+    q.snails.visible = false;
+  }
+  function forestCommon(K) {
+    return { glades: [], squirrels: [], fireflies: null, owl: null, snails: null, portal: null };
+  }
+  function forestDressA(K, P) {
+    const q = forestCommon(K), L = K.L;
+    const { GLADE_E, GLADE_W, GLADE_N, TREE, FLOOR } = P;
+    const vendors = [wStall(K, 'ranger', 9.5, 10, -Math.PI / 2, { counter: '#8d6e4c', wall: '#6d4c33', awning: '#2e7d32', top: '#c49a6c', shirt: '#558b2f', hair: '#5d4037', goods: ['🔦', '🧥', '🌲'] })];
+    wChalet(K, 15, 10.5, -Math.PI / 2, { w: 4, d: 4.6, h: 2.4, wall: '#7a5636', roof: '#3f5a2e' });
+    const water = wTrough(K, -4.6, 12.6);
+    K.sign(5.6, -1, '🌲 Ravine trail', -0.3);
+    // glades: east on the river island, west deep in the woods, north by the old stones (with the portal)
+    forestGlade(K, q, 'east', GLADE_E[0], GLADE_E[1]);
+    forestGlade(K, q, 'west', GLADE_W[0], GLADE_W[1]);
+    forestGlade(K, q, 'north', GLADE_N[0], GLADE_N[1]);
+    forestPortal(K, q, GLADE_N[0] + 0.5, GLADE_N[1] - 5.2);
+    // the hollow tree on the west rim, door facing the path
+    K.giantTree(TREE[0], TREE[1], 3.2, 0.3, 7.5);
+    K.below(() => { const y = K.gy(TREE[0], TREE[1]); K.sb(TREE[0] - 0.6, y + 0.3, TREE[1] - 0.8, 0.5, 0.6, 0.5, '#5d4029'); K.sb(TREE[0] + 0.5, y + 1.6, TREE[1] + 0.4, 0.2, 0.2, 0.2, '#fff176'); });
+    wSpot(K, TREE[0] - 0.6, TREE[1] + 0.4, 'hidden:hollowtree', 'stump', 0);
+    // the waterfall at the head of the ravine, and the cave behind it
+    { const top = K.gy(2, -146.5); K.waterfall(2, -143.4, Math.max(top, 2.4), FLOOR - 0.15, 3.6, 'x'); }
+    const WF = L.tunnels.find((t) => t.id === 'waterfall');
+    if (WF) {
+      K.tunnelDressing('waterfall', { every: 5, shrooms: true });
+      K.stalactites('waterfall', 22);
+      K.below(() => { const rm = WF.rooms[0]; K.cavePool(rm.x - 0.8, rm.z - 0.6, 0.9); wSpot(K, rm.x + 0.8, rm.z + 0.4, 'hidden:waterfall', 'log', 0); });
+    }
+    // the swallow hole at the south end: the river runs into the dark
+    { const x = 0.5, z = -23.2, y = K.gy(x, z); K.sb(x, y - 2.2, z, 3.2, 2.4, 0.6, '#2a2622'); K.sb(x, y - 0.8, z + 0.2, 3.8, 0.5, 0.8, '#6d6a5e'); }
+    // the ravine floor: mossy boulders, a fallen log, ferns
+    for (const [x, z, s] of [[5.6, -40, 0.9], [7.2, -46, 0.7], [5.4, -63, 0.9], [-4, -100, 0.8], [-1, -118, 0.7], [-6, -124, 0.9]]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) K.rock(x, z, s);
+    // the rope bridge: posts and ropes at each end
+    for (const x of [P.BR.x0 - 0.3, P.BR.x1 + 0.3]) for (const z of [P.BR.z0 + 0.1, P.BR.z1 - 0.1]) { const y = K.gy(x + (x < 0 ? -0.6 : 0.6), z); K.sb(x, y + 0.9, z, 0.3, 1.8, 0.3, '#6d4c33'); K.round(x, z, 0.2); }
+    // trees everywhere the ground is gentle (not on paths, glades or the ravine's walls)
+    const placed = wildForest(K, 330, (x, z) => !L.kind(x, z) && K.gy(x, z) > -3 && !q.glades.some((g) => Math.hypot(g.x - x, g.z - z) < 5.5) && Math.hypot(x - TREE[0], z - TREE[1]) > 9 && !(Math.abs(x) < 7 && z > 6) && !(x > 6 && x < 19 && z > 4 && z < 16), (x, z) => forestTree(K, x, z, 0.9 + K.r() * 0.45), 2.3);
+    // the ravine floor gets a few birches
+    wildForest(K, 16, (x, z) => !L.kind(x, z) && K.gy(x, z) < -5 && L.waterDist(x, z) > 1.5, (x, z) => wBirchy(K, x, z, 0.9), 3);
+    forestCritters(K, q, placed.filter(([x, z]) => L.nearPath(x, z, 4)), [[14, -10], [-14, -30], [-24, -64], [16, -96], [-20, -96]]);
+    // sniff spots
+    for (const [x, z, look] of [[-9, 8, 'log'], [10, -6, 'pine'], [21, -34, 'stump'], [-23, -24, 'pine'], [-26, -56, 'log'], [17, -86, 'pine'], [-24, -88, 'stump'], [4.8, -37, 'log'], [6.4, -59, 'stump'], [-2, -131, 'pine']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, look === 'pine' ? 'pine' : 'sniff', look, 0.45);
+    return { q, vendors, water, ponds: [] };
+  }
+  FOREST_A.theme = FOREST_THEME;
+  FOREST_A.dress = (K) => forestDressA(K, FOREST_A);
+  FOREST_A.tufts = (x, z, hh, zone, n, cr) => (cr ? (hash2(x, z) < 0.3 ? 'moss' : 'none') : FOREST_A.GLADES_NEAR(x, z) ? 'glade' : hh < -5 ? 'ferns' : n > 0.55 ? 'ferns' : 'woods');
+  FOREST_A.GLADES_NEAR = (x, z) => [FOREST_A.GLADE_E, FOREST_A.GLADE_W, FOREST_A.GLADE_N].some(([gx, gz]) => Math.hypot(x - gx, z - gz) < 4.6);
+  FOREST_A.loopPath = 0;
+  FOREST_A.range = { idle: 0, perUnit: 0 };
+  FOREST_A.spawn = [0, 16];
+  FOREST_A.secrets = [
+    { id: 'hollowtree', name: 'The hollow tree', rects: [WR(FOREST_A.TREE[0] - 2.6, FOREST_A.TREE[1] - 2.6, FOREST_A.TREE[0] + 2.6, FOREST_A.TREE[1] + 2.6)], high: true, hint: 'Past the rope bridge, on the west rim, there’s an old tree wider than a house. They say it’s hollow, and that its door faces the path.' },
+    { id: 'waterfall', name: 'Behind the waterfall', rects: [WR(3.5, -149, 12, -137)], under: true, hint: 'At the very end of the ravine the water falls a long way. Take the wooden stairs down the west wall, then sniff around behind it.' },
+  ];
+  FOREST_A.meet = [['the rope bridge', 10.5, -78], ['the island glade', FOREST_A.GLADE_E[0], FOREST_A.GLADE_E[1]], ['the hollow tree', FOREST_A.TREE[0] + 5, FOREST_A.TREE[1] + 2], ['the ranger’s hut', 7, 9]];
+  FOREST_A.lookout = WR(-21, -81, 12, -75);
+  FOREST_A.trickSpots = [];
+  // mist drifting low over water: soft white slabs that slide about slowly
+  function lakeMist(K, cx, cz, rx, rz, y, n = 14) {
+    const g = pivot(K.root); g.userData.noBake = true;
+    const mat2 = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16, depthWrite: false });
+    const bits = [];
+    for (let k = 0; k < n; k++) { const m = new THREE.Mesh(geo(4 + K.r() * 5, 0.5, 3 + K.r() * 4), mat2); g.add(m); bits.push({ m, a: K.r() * 6, s: 0.04 + K.r() * 0.05, rx: rx * (0.3 + K.r() * 0.7), rz: rz * (0.3 + K.r() * 0.7) }); }
+    K.anims.push((t) => bits.forEach((b) => { const a = b.a + t * b.s; b.m.position.set(cx + Math.cos(a) * b.rx, y + 0.35 + Math.sin(t * 0.3 + b.a) * 0.15, cz + Math.sin(a * 1.3) * b.rz); }));
+  }
+  function forestDressB(K, P) {
+    const q = forestCommon(K), L = K.L;
+    const { ISLE, TOWER, TREE, GLADE_N, GLADE_W } = P;
+    const vendors = [wStall(K, 'ranger', -9.5, 9, Math.PI / 2, { counter: '#8d6e4c', wall: '#6d4c33', awning: '#2e7d32', top: '#c49a6c', shirt: '#558b2f', hair: '#5d4037', goods: ['🔦', '🧥', '🌲'] })];
+    wChalet(K, -15, 9.5, Math.PI / 2, { w: 4, d: 4.6, h: 2.4, wall: '#7a5636', roof: '#3f5a2e' });
+    const water = wTrough(K, 4.6, 12.6);
+    K.sign(-5, -1, '🌲 Lake of Mists', 0.3);
+    forestGlade(K, q, 'east', ISLE[0], ISLE[1]);
+    forestGlade(K, q, 'west', GLADE_W[0], GLADE_W[1]);
+    forestGlade(K, q, 'north', GLADE_N[0], GLADE_N[1]);
+    forestPortal(K, q, GLADE_N[0] - 4.5, GLADE_N[1] - 4);
+    // the tower ruin on top of Boulder Hill, with mossy boulders round its foot
+    K.tower(TOWER[0], TOWER[1]);
+    for (let k = 0; k < 9; k++) { const a = (k / 9) * Math.PI * 2 + 0.4, x = TOWER[0] + Math.cos(a) * 18, z = TOWER[1] + Math.sin(a) * 18; if (K.T.inside(x, z) && !L.kind(x, z) && !L.crag(x, z) && L.water(x, z) === null) K.rock(x, z, 1.2 + K.r() * 0.6); }
+    // the hollow tree in the north-east woods (its door faces the little path from the west)
+    K.giantTree(TREE[0], TREE[1], 3.2, Math.PI - 0.5, 7.5);
+    wSpot(K, TREE[0] + 0.4, TREE[1] - 0.4, 'hidden:hollowtree', 'stump', 0);
+    // the waterfall off the granite cliff, the cave behind it
+    K.waterfall(3, -83.4, K.gy(3, -88) + 0.2, -0.45, 3.2, 'x');
+    if (L.tunnels.find((t) => t.id === 'waterfall')) {
+      K.tunnelDressing('waterfall', { every: 5, shrooms: true });
+      K.stalactites('waterfall', 18);
+      K.below(() => { K.cavePool(4.2, -92, 0.9); wSpot(K, 6.2, -91, 'hidden:waterfall', 'log', 0); });
+    }
+    // a bridge of logs over the creek on the cliff top
+    { const x = -4.6, z = -106.5, y = K.gy(-7, -106.5); for (let k = 0; k < 5; k++) K.sb(x + (k - 2) * 0.55, y + 0.2, z, 0.5, 0.3, 3.2, k % 2 ? '#8d6e4c' : '#7a5a3c'); }
+    // mist over the lake and the bog
+    lakeMist(K, 0, -58, 22, 13, -0.45, 16);
+    lakeMist(K, 22, -8, 10, 5, -0.15, 6);
+    // a little jetty with a rowing boat at the south shore
+    { const x = 8, z = -40.5, y = -0.1; K.sb(x, y, z, 1.4, 0.12, 4, '#9a7350'); const b = pivot(K.root, x + 2, -0.35, z - 1.2); b.userData.noBake = true; box(b, 1.1, 0.35, 2.6, '#8d5a34', 0, 0, 0); box(b, 0.9, 0.06, 2.3, '#c49a6c', 0, 0.12, 0); K.anims.push((t) => { b.rotation.z = Math.sin(t * 0.9) * 0.05; }); }
+    const placed = wildForest(K, 320, (x, z) => !L.kind(x, z) && !L.crag(x, z) && L.waterDist(x, z) > 1.6 && !q.glades.some((g) => Math.hypot(g.x - x, g.z - z) < 5.5) && Math.hypot(x - TREE[0], z - TREE[1]) > 9 && Math.hypot(x - TOWER[0], z - TOWER[1]) > 5 && !(Math.abs(x) < 7 && z > 6) && !(x < -6 && x > -19 && z > 3 && z < 16), (x, z) => forestTree(K, x, z, 0.9 + K.r() * 0.45), 2.3);
+    forestCritters(K, q, placed.filter(([x, z]) => L.nearPath(x, z, 4)), [[-12, -8], [36, -30], [24, -92], [-36, -84], [-48, -36]]);
+    for (const [x, z, look] of [[9, 4, 'log'], [-10, -2, 'pine'], [40, -50, 'stump'], [34, -76, 'pine'], [10, -100, 'log'], [-26, -110, 'stump'], [-48, -64, 'pine'], [-46, -30, 'log'], [-2, -36, 'stump'], [-12, -60, 'pine']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z) && !L.deck(x, z)) wSpot(K, x, z, look === 'pine' ? 'pine' : 'sniff', look, 0.45);
+    return { q, vendors, water, ponds: [] };
+  }
+  FOREST_B.theme = FOREST_THEME;
+  FOREST_B.dress = (K) => forestDressB(K, FOREST_B);
+  FOREST_B.tufts = (x, z, hh, zone, n, cr) => (cr ? (hash2(x, z) < 0.5 ? 'moss' : 'none') : [FOREST_B.ISLE, FOREST_B.GLADE_N, FOREST_B.GLADE_W].some(([gx, gz]) => Math.hypot(x - gx, z - gz) < 4.6) ? 'glade' : n > 0.55 ? 'ferns' : 'woods');
+  FOREST_B.loopPath = 0;
+  FOREST_B.range = { idle: 0, perUnit: 0 };
+  FOREST_B.spawn = [0, 16];
+  FOREST_B.secrets = [
+    { id: 'hollowtree', name: 'The hollow tree', rects: [WR(FOREST_B.TREE[0] - 2.6, FOREST_B.TREE[1] - 2.6, FOREST_B.TREE[0] + 2.6, FOREST_B.TREE[1] + 2.6)], hint: 'Deep in the north-east woods there’s an old tree wider than a house. Its door faces west, away from the lake.' },
+    { id: 'waterfall', name: 'Behind the waterfall', rects: [WR(2, -95, 11, -81)], under: true, hint: 'The waterfall comes down the granite cliff into the lake. There are stepping stones at its east side, if you look.' },
+  ];
+  FOREST_B.meet = [['the island glade', FOREST_B.ISLE[0] + 1, FOREST_B.ISLE[1] + 3], ['the old tower', FOREST_B.TOWER[0] + 1, FOREST_B.TOWER[1] + 1], ['the boardwalk', 12.8, -8], ['the ranger’s hut', -7, 8]];
+  FOREST_B.lookout = WR(FOREST_B.TOWER[0] - 4, FOREST_B.TOWER[1] - 4, FOREST_B.TOWER[0] + 4, FOREST_B.TOWER[1] + 4);
+  FOREST_B.trickSpots = [];
+
+  // ---------- Sunny Beach, plan A: "Lighthouse Point" ----------
+  // Through the dunes on a boardwalk to the promenade with its beach huts, then the long beach and the sea (the tide
+  // comes and goes over the flats). East stands Lighthouse Point, a tall headland: a path zig-zags up its landward side
+  // to the lighthouse. At the very lowest tide a strip of sand shows at the foot of its cliffs, leading to a sea cave.
+  // West, the rocks have a natural arch: through it lies a little hidden cove.
+  const BEACH_A = (() => {
+    const N = pkNoise(41);
+    const HIGH = -40, LOW = -56;
+    const HEAD = pkBlob(52, -34, 22, 0.16, 5, 30, 1.0, 1.25);
+    const WROCK = pkBlob(-55, -36, 13, 0.2, 9, 24, 1.0, 1.2);
+    const COVE = pkBlob(-56, -38, 5.5, 0.15, 3, 18);
+    const headH = (x, z) => { if (!inPoly(HEAD, x, z)) return 0; const d = pkPolyDist(HEAD, x, z); return Math.min(12.4, d * 0.95) + 0.6 * N.fbm(x / 6, z / 6, 2); };
+    const ground = (x, z) => {
+      let h;
+      if (z < HIGH) h = -0.04;                                                        // the flats the tide comes over
+      else if (z < -20) h = 0.04 + (z - HIGH) * 0.012;                               // dry sand
+      else if (z < -14) h = 1.4;                                                     // the promenade
+      else h = 1.2 + 1.6 * clamp((N.fbm(x / 9, z / 7, 3) + 0.5), 0, 1.4) * clamp((z + 14) / 6, 0, 1) * clamp((17 - z) / 6, 0, 1);   // the dunes
+      if (z > 12) h = Math.min(h, 1.2);
+      return Math.max(h, headH(x, z));
+    };
+    const zig = [[33, -9], [62, -14], [40, -21], [59, -27.5], [52, -31]], zigH = [1.3, 5.6, 9.2, 12.2, 12.4];
+    const plan = {
+      id: 'a', loc: 'beach', seed: 53, mapVer: 1, gateW: 3,
+      X0: -72, X1: 72, Z0: -68, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-58, 10], [-70, -12], [-70, -58], [-40, -58], [26, -58], [26, -64], [33, -64], [33, -60], [70, -60], [70, 4], [52, 14], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => (inPoly(HEAD, x, z) && headH(x, z) < 11.8) || (inPoly(WROCK, x, z) && !inPoly(COVE, x, z)) || (z > -21.2 && z < -19.6 && x < 30 && x > -60),
+      plateaus: [{ id: 'wrock', poly: WROCK, h: 5.5, rim: 1, top: 1.2, cliff: WROCK.map((_, k) => k), face: ['#a69a88', '#9a8f7e'] }, { id: 'cove', poly: COVE, h: 0.3, rim: 1, sink: true, cliff: COVE.map((_, k) => k) }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [-6, 6], [-14, -6], [-20, -17], [0, -17], [24, -17], [28, -8], [14, 6], [0, 18]], closed: true, w: 2.0, kind: 'boards', flatten: false },
+        { id: 'head', pts: zig, hs: zigH, w: 2.0, kind: 'gravel' },
+        { id: 'arch', pts: [[-38, -28], [-44, -32], [-51, -36]], hs: [0.5, 0.4, 0.3], w: 2.2, kind: 'sand', flatten: true },
+        { id: 'r1', pts: [[-30, -16], [-30, -18.5], [-30, -25]], hs: [1.4, 1.4, 0.2], w: 2.4, kind: 'boards' },
+        { id: 'r2', pts: [[0, -16], [0, -18.5], [0, -25]], hs: [1.4, 1.4, 0.2], w: 2.4, kind: 'boards' },
+        { id: 'r3', pts: [[22, -16], [22, -18.5], [22, -25]], hs: [1.4, 1.4, 0.2], w: 2.4, kind: 'boards' },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 1.2, soft: 0 }, { c: [52, -38, 6.5], h: 12.4, soft: 0 }],
+      decks: [],
+      tunnels: [
+        { id: 'arch', pts: [[-43, -31.5], [-49, -35]], w: 2.6, floors: [0.35, 0.3], depth: 0, open0: true, open1: true, cover: 1.4, ceil: 2.2 },
+        { id: 'seacave', pts: [[30, -61.5], [34.5, -58], [38, -55]], w: 2.6, floors: [0.05, 0.08, 0.1], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.8, rooms: [{ x: 39.5, z: -53.5, r: 2.6, floor: 0.1, wob: 0.2 }] },
+      ],
+      startCell: [0, 17],
+    };
+    plan.marks = [[52, -38, 'lighthouse'], [39.5, -53.5, 'seacave'], [-56, -38, 'cove'], [-20, -38, 'pier'], [0, -17, 'prom']];
+    Object.assign(plan, { HIGH, LOW, HEAD, WROCK, COVE });
+    return plan;
+  })();
+  // ---------- Sunny Beach, plan B: "Dune Coast" ----------
+  // A high ridge of dunes stands between the land and the sea: a boardwalk zig-zags up and over it. West, a little
+  // river widens into a lagoon and runs out across the sand (a footbridge crosses it). On the flats lies an old
+  // shipwreck that the tide comes round. East a sea stack stands off the beach; only at the very lowest tide does a
+  // causeway of sand reach it, and the cave inside. A narrow gap in the dunes leads to a hidden hollow.
+  const BEACH_B = (() => {
+    const N = pkNoise(47);
+    const HIGH = -42, LOW = -58;
+    const STACK = pkBlob(54, -64.5, 6.5, 0.15, 3, 20);
+    const HOLLOW = pkBlob(37, -10, 6, 0.2, 7, 20, 1.2, 0.9);
+    const dune = (x, z) => { const c = -9 + 2.5 * N.fbm(x / 20, 7, 2), w = 11 + 2 * N.fbm(x / 13, 3, 2); const t = Math.abs(z - c) / w; return t >= 1 ? 0 : (5.4 + 1.4 * N.fbm(x / 9, z / 9, 2)) * (0.5 + 0.5 * Math.cos(Math.PI * t)); };
+    const stackH = (x, z) => (inPoly(STACK, x, z) ? 3.7 + 0.6 * N.fbm(x / 3, z / 3, 2) + Math.max(0, 2.5 - 0.5 * Math.hypot(x - 52, z - 67)) : 0);
+    const ground = (x, z) => {
+      let h = z < HIGH ? -0.04 : z < -18 ? 0.04 + (z - HIGH) * 0.012 : 0.6 + 0.3 * N.fbm(x / 10, z / 10, 2);
+      if (!inPoly(HOLLOW, x, z)) h = Math.max(h, dune(x, z) * (x < -46 ? 0.2 : 1));
+      return Math.max(h, stackH(x, z));
+    };
+    const plan = {
+      id: 'b', loc: 'beach', seed: 59, mapVer: 1, gateW: 3,
+      X0: -72, X1: 72, Z0: -75, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-58, 10], [-70, -12], [-70, -60], [46, -60], [46, -73], [63, -73], [63, -54], [70, -50], [70, 4], [52, 14], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => (dune(x, z) > 0.35 && x > -46 && !inPoly(HOLLOW, x, z)) || (inPoly(STACK, x, z)),
+      plateaus: [{ id: 'hollow', poly: HOLLOW, h: 0.7, rim: 1, sink: true, cliff: HOLLOW.map((_, k) => k) }],
+      lakes: [{ id: 'lagoon', lobes: [{ x: -52, z: -22, rx: 9, rz: 6.5, a: 0.5 }], level: 0.15 }],
+      creeks: [{ pts: [[-60, 19], [-56, 6], [-54, -8], [-52, -16]], w: 3, top: 0.45, bottom: 0.2 }, { pts: [[-50, -28], [-48, -36], [-46, -44]], w: 3.2, top: 0.12, bottom: -0.05 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [-18, 12], [-36, 6], [-44, -4], [-42, -24], [-30, -30], [-4, -27], [24, -28], [34, -22], [20, 6], [0, 18]], closed: true, w: 2.0, kind: 'sand' },
+        { id: 'board', pts: [[0, 10], [14, 3], [4, -8.5], [-10, -16], [-3, -26]], hs: [0.8, 3.0, 5.4, 3.0, 0.35], w: 2.2, kind: 'boards' },
+        { id: 'gap', pts: [[38, 8], [37.5, 2], [37, -4]], hs: [0.7, 0.7, 0.7], w: 1.6, kind: 'sand', walls: 3, cut: 3 },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.8, soft: 0 }],
+      decks: [{ kind: 'bridge', rect: WR(-49.5, -35, -44.5, -33), axis: 'x', h: 0.6 }],
+      tunnels: [{ id: 'seacave', pts: [[54.4, -57.4], [55.6, -60.4], [56.4, -62]], w: 2.6, floors: [0.05, 0.08, 0.1], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.8, rooms: [{ x: 56.4, z: -63.4, r: 2.2, floor: 0.1, wob: 0.15 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[37, -10, 'hollow'], [56.4, -63.4, 'seacave'], [8, -48, 'wreck'], [-47, -34, 'bridge'], [4, -8.5, 'crest']];
+    Object.assign(plan, { HIGH, LOW, STACK, HOLLOW });
+    return plan;
+  })();
+
+  // ---------- Sunny Beach: the look and the things in it ----------
+  const BEACH_THEME = {
+    grass: ['#e8cf8e', '#e3c886', '#ecd596'], outside: '#d9c08a', outsideB: '#d2b982',
+    side: '#cdae6e', rock: '#a69a88', stair: '#b89c78', stairSide: '#a3876a', face: ['#a69a88', '#9a8f7e'], earth: '#b8985e', lift: 0.008,
+    kinds: { gravelEdge: ['#e0c88c', '#dac284', '#e5cf96'], dirtEdge: ['#e0c88c', '#dac284', '#e5cf96'], boards: ['#b48a5e', '#a98156', '#bd9466'], gravel: ['#cdbfa0', '#c4b696', '#d5c8aa'], sand: ['#ead39a', '#e4cc92', '#efd9a4'] },
+    crag: (x, z, hh, j) => (hh > 11 ? (j < 0.5 ? '#86a85e' : '#7d9f57') : j < 0.33 ? '#a69a88' : j < 0.66 ? '#9a8f7e' : '#b0a492'),
+    cragSide: (x, z, hh) => (hash2(x, z) < 0.5 ? '#a0947f' : '#958a76'),
+    edgeAt: (x, z) => (z < -44 ? 'none' : 'fence'), fence: '#c8b08a',
+    gatePost: '#c8b08a', gateTop: '#a88f68',
+    tuftLooks: {
+      marram: { n: 2, p: 0.45, h: [0.25, 0.25], w: 0.08, cols: ['#b7c86a', '#a7bb5e', '#c3d077'], fl: 0.02, flc: ['#fff59d'] },
+      sand: { n: 1, p: 0.06, h: [0.04, 0.02], w: 0.14, cols: ['#f3e3b6', '#ffffff', '#f8bbd0'] },
+      grass: { n: 2, p: 0.5, h: [0.12, 0.1], cols: ['#86b85a', '#7fb054', '#93c163'], fl: 0.1, flc: ['#ffffff', '#fff59d', '#f8bbd0'] },
+    },
+  };
+  // the sea: a plane whose edge game.js moves with the tide; dryAt says where the sea never comes
+  function beachSea(K, q, high, low, dryAt) {
+    const sea = new THREE.Mesh(geo(1, 1, 1), M.sea); sea.userData.noBake = true; K.root.add(sea);
+    const foam = new THREE.Mesh(geo(60, 0.05, 0.45), new THREE.MeshLambertMaterial({ color: '#ffffff', transparent: true, opacity: 0.8 })); foam.userData.noBake = true; K.root.add(foam);
+    if (NEWLOOK) foam.visible = false;
+    const seaRect = { x0: -300, x1: 300, z0: -600, z1: high };
+    q.sea = { mesh: sea, rect: seaRect, foam };
+    q.high = high; q.low = low; q.wading = false; q.strip = false;
+    q.setEdge = (edge, wave) => { seaRect.z1 = edge; sea.scale.set(600, 0.12, edge + 600); sea.position.set(0, 0.01, (edge - 600) / 2); foam.scale.x = 4; foam.position.set(0, 0.06, edge + 0.1 + (wave || 0)); };
+    q.setEdge(high);
+    q.dryAt = dryAt;
+    return (x, z) => z < seaRect.z1 && !dryAt(x, z) && !q.wading;
+  }
+  function beachUmbrella(K, x, z, k) {
+    const cols = [['#e53935', '#ffffff'], ['#1e88e5', '#fff59d'], ['#43a047', '#ffffff'], ['#8e24aa', '#f8bbd0']], y = K.gy(x, z);
+    K.sb(x, y + 1, z, 0.08, 2, 0.08, '#eeeeee');
+    for (let i = 0; i < 4; i++) K.sb(x, y + 2 + i * 0.1, z, 1.6 - i * 0.3, 0.12, 1.6 - i * 0.3, cols[k % 4][i % 2]);
+    K.sb(x + 0.8, y + 0.03, z + 0.4, 0.8, 0.03, 1.5, cols[(k + 1) % 4][0]);
+    K.round(x, z, 0.2);
+  }
+  function beachPalm(K, x, z, s = 1) {
+    const y = K.gy(x, z);
+    for (let i = 0; i < 6; i++) K.sb(x + i * 0.06 * s, y + (0.25 + i * 0.5) * s, z, 0.3 * s, 0.5 * s, 0.3 * s, '#8d6e4c');
+    for (const [dx, dz] of [[0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9]]) K.sb(x + 0.3 * s + dx * 0.7 * s, y + 3.0 * s, z + dz * 0.7 * s, (Math.abs(dx) ? 1.4 : 0.4) * s, 0.12 * s, (Math.abs(dz) ? 1.4 : 0.4) * s, '#43a047');
+    K.sb(x + 0.3 * s, y + 3.15 * s, z, 0.5 * s, 0.3 * s, 0.5 * s, '#2e7d32');
+    K.round(x + 0.15, z, 0.35);
+  }
+  // a little striped beach hut (faces +z before rotating)
+  function beachHut(K, x, z, rot, c) {
+    const y = K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot;
+    box(g, 2.4, 2.2, 2.2, '#fafafa', 0, 1.1, 0);
+    for (let k = 0; k < 4; k++) box(g, 0.3, 2.2, 2.22, c, -0.9 + k * 0.6, 1.1, 0);
+    box(g, 2.8, 0.25, 2.6, shade(c, 0.8), 0, 2.3, 0); box(g, 2.0, 0.25, 2.6, shade(c, 0.8), 0, 2.55, 0); box(g, 1.2, 0.25, 2.6, shade(c, 0.8), 0, 2.8, 0);
+    box(g, 0.9, 1.5, 0.05, '#5d4037', 0, 0.75, 1.12); box(g, 0.6, 0.06, 0.4, '#8d6e4c', 0, 0.03, 1.5);
+    const cs = Math.abs(Math.cos(rot)), sn = Math.abs(Math.sin(rot)), hw = (cs * 2.4 + sn * 2.2) / 2 + 0.1, hd = (sn * 2.4 + cs * 2.2) / 2 + 0.1;
+    K.solid(x - hw, z - hd, x + hw, z + hd);
+    K.taken.push([x, z, 2.4]);
+  }
+  function lighthouse(K, x, z, tiers = 10) {
+    const y = K.gy(x, z), g = pivot(K.root, x, y, z);
+    for (let i = 0; i < tiers; i++) box(g, 1.9 - i * 0.06, 0.8, 1.9 - i * 0.06, i % 2 ? '#e53935' : '#fafafa', 0, 0.4 + i * 0.8, 0);
+    const top = tiers * 0.8;
+    box(g, 2.2, 0.14, 2.2, '#37474f', 0, top + 0.07, 0); box(g, 1.0, 0.8, 1.0, M.lamp, 0, top + 0.55, 0); box(g, 1.3, 0.24, 1.3, '#e53935', 0, top + 1.05, 0); box(g, 0.5, 0.4, 0.5, '#e53935', 0, top + 1.35, 0);
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) box(g, a ? 0.06 : 2.2, 0.4, b ? 0.06 : 2.2, '#37474f', a * 1.08, top + 0.35, b * 1.08);
+    box(g, 0.6, 1.0, 0.06, '#5d4037', 0, 0.5, 0.97);
+    const beam = pivot(K.root, x, y + top + 0.55, z); beam.userData.noBake = true;
+    const bm = new THREE.Mesh(geo(9, 0.3, 0.5), new THREE.MeshBasicMaterial({ color: '#fff7c2', transparent: true, opacity: 0.25, depthWrite: false })); bm.position.x = 4.5; beam.add(bm);
+    K.anims.push((t) => { beam.rotation.y = t * 0.8; });
+    K.round(x, z, 1.15);
+  }
+  function beachCommon(K, q, o) {
+    // tide pools (they show at low tide), dig spots (one hides treasure), crabs, the pier, the disc field
+    q.pools = []; q.digs = []; q.crabs = [];
+    for (const [x, z] of o.pools) {
+      const g = pivot(K.root, x, 0, z); g.userData.noBake = true;
+      for (const [dx, dz, w, d] of [[0, -0.75, 1.8, 0.35], [0, 0.75, 1.8, 0.35], [-0.75, 0, 0.35, 1.2], [0.75, 0, 0.35, 1.2]]) box(g, w, 0.22, d, '#8d8d8d', dx, 0.11, dz);
+      box(g, 1.2, 0.05, 1.2, M.water, 0, 0.06, 0); box(g, 0.14, 0.05, 0.14, '#ff8a65', 0.25, 0.1, 0.2);
+      g.visible = false;
+      const s = wSpot(K, x, z + 1.15, 'pool', null, 0, 0); s.active = false;
+      q.pools.push({ g, spot: s, z });
+    }
+    for (const [x, z] of o.digs) {
+      const s = wSpot(K, x, z, 'dig', 'mound', 0);
+      const mark = emojiSprite('❌', 0.5); mark.position.set(0, 0.5, 0); mark.visible = false; s.group.add(mark); s.mark = mark;
+      q.digs.push(s);
+    }
+    for (const [x, z] of o.crabs) { const c = buildCritter('crab'), y = K.gy(x, z); c.position.set(x, y, z); K.root.add(c); q.crabs.push({ g: c, home: c.position.clone(), t: K.r() * 6, hide: 0, met: false }); }
+    // the pier: planks on posts out over the sea
+    { const P = o.pier, g = pivot(K.root); g.userData.noBake = true;
+      const len = P.z0 - P.z1, cx = P.x;
+      for (let z = P.z1 + 0.2; z < P.z0; z += 0.42) box(g, 1.8, 0.07, 0.38, (Math.round(z * 10) % 2) ? '#a47a52' : '#b0855c', cx, 0.34, z);
+      for (let z = P.z1 + 0.3; z <= P.z0; z += 2.4) for (const x of [cx - 0.85, cx + 0.85]) box(g, 0.18, 1.6, 0.18, '#6d4c33', x, -0.45, z);
+      for (const x of [cx - 0.85, cx + 0.85]) { box(g, 0.08, 0.08, len, '#6d4c33', x, 1.05, (P.z0 + P.z1) / 2); for (let z = P.z1 + 0.3; z <= P.z0; z += 1.2) box(g, 0.07, 0.7, 0.07, '#6d4c33', x, 0.7, z); }
+      box(g, 0.5, 0.5, 0.5, '#8d6e4c', cx - 0.5, 0.6, P.z1 + 0.4); box(g, 0.1, 1.2, 0.1, '#5d4037', cx + 0.6, 0.9, P.z1 + 0.4); box(g, 0.26, 0.3, 0.26, M.lamp, cx + 0.6, 1.6, P.z1 + 0.4);
+      const sign = textSprite('🎣 Pier', 0.5); sign.position.set(cx, 2.2, P.z0 - 0.6); g.add(sign);
+      q.pier = { end: new V3(cx, 0, P.z1 + 0.8), rect: WR(cx - 0.95, P.z1, cx + 0.95, P.z0) };
+    }
+    { const [sx, sz] = o.disc, y = K.gy(sx, sz), g = pivot(K.root, sx, y, sz); g.userData.noBake = true;
+      box(g, 1.6, 0.04, 1.6, '#4fc3f7', 0, 0.02, 0); box(g, 1.2, 0.045, 1.2, '#ffffff', 0, 0.025, 0);
+      for (const d of [5, 10, 15, 20]) { box(g, 0.05, 0.9, 0.05, '#ffffff', d, 0.45, -2.3); box(g, 0.32, 0.22, 0.03, d % 10 ? '#ffca28' : '#ef5350', d + 0.17, 0.78, -2.3); }
+      const sign = textSprite('🥏 Disc dog', 0.45); sign.position.set(0, 1.8, -1.3); g.add(sign);
+      q.disc = { start: new V3(sx, 0, sz) };
+    }
+  }
+  function beachDressA(K, P) {
+    const q = {}, L = K.L, { HIGH, LOW } = P;
+    const STRIP = WR(26.5, -63, 33, -55.5), PIER = WR(-21, -64, -19, -35);
+    const caveR = WR(30, -63, 43, -50), coveR = WR(-62, -44, -48, -31);
+    const dryAt = (x, z) => K.gy(x, z) > 0.3 || inRect(PIER, x, z) || (q.strip && inRect(STRIP, x, z)) || inRect(caveR, x, z) || inRect(coveR, x, z) || L.tunnel(x, z) === 'arch';
+    const solidSea = beachSea(K, q, HIGH, LOW, dryAt);
+    beachCommon(K, q, { pools: [[-6, -49], [6, -50.5], [16, -48]], digs: [[-30, -26], [-14, -34], [-2, -24], [12, -36], [22, -26], [-36, -36], [4, -31], [26, -36]], crabs: [[-24, -38.4], [-6, -38.6], [10, -38.2], [24, -38.6]], pier: { x: -20, z0: -36, z1: -64 }, disc: [-9, -28] });
+    // the strip at the foot of the cliffs, only at the very lowest tide
+    const strip = box(K.root, STRIP.x1 - STRIP.x0, 0.1, STRIP.z1 - STRIP.z0, '#c7a86a', (STRIP.x0 + STRIP.x1) / 2, 0.05, (STRIP.z0 + STRIP.z1) / 2);
+    strip.visible = false; strip.userData.noBake = true;
+    for (let i = 0; i < 12; i++) box(strip, 0.28, 0.1, 0.22, i % 2 ? '#9e9e9e' : '#8d8577', K.r() * 5 - 2.5, 0.08, K.r() * 6 - 3);
+    q.stripMesh = strip; q.stripRect = STRIP;
+    // the promenade: beach huts along the dune side, the kiosk, a shower, benches and palms
+    const hutCols = ['#e57373', '#64b5f6', '#ffd54f', '#81c784', '#ba68c8', '#ff8a65', '#4db6ac', '#f06292'];
+    for (let k = 0; k < 8; k++) beachHut(K, -44 + k * 6.2, -11.6, Math.PI, hutCols[k]);
+    const vendors = [wStall(K, 'kiosk', 6.5, -16.2, Math.PI, { counter: '#4fc3f7', wall: '#0288d1', awning: '#ff7043', top: '#fff8e1', shirt: '#ffca28', hair: '#6d4c41', goods: ['🍦', '🏐', '👒'] })];
+    const water = (() => { const x = -3.5, z = -16.4, y = K.gy(x, z); K.sb(x, y + 0.25, z, 0.6, 0.5, 0.6, '#e0e0e0'); K.sb(x, y + 1.4, z - 0.2, 0.1, 1.6, 0.1, '#7d8a94'); K.sb(x, y + 0.05, z - 0.65, 0.44, 0.1, 0.44, '#3d7fd6'); const d = emojiSprite('💧', 0.45); d.position.set(x, y + 2.3, z); K.root.add(d); K.round(x, z, 0.45); return { pos: new V3(x, 0, z), bowl: new V3(x, 0, z - 0.65), taken: null }; })();
+    for (const x of [-34, -14, 14]) K.bench(x, -18.6, Math.PI);
+    for (const x of [-40, -24, -8, 20, 30]) beachPalm(K, x, -14.6, 1.05);
+    K.sign(24, -16.2, '🗼 Lighthouse Point', -0.6);
+    // on the sand: umbrellas, a sandcastle
+    [[-28, -31], [-16, -27.5], [18, -30], [28, -27]].forEach(([x, z], k) => beachUmbrella(K, x, z, k));
+    { const x = 0, z = -35, y = K.gy(x, z); K.sb(x, y + 0.2, z, 1, 0.4, 1, '#e2c98a'); for (const [a, b] of [[-0.4, -0.4], [0.4, -0.4], [-0.4, 0.4], [0.4, 0.4]]) K.sb(x + a, y + 0.33, z + b, 0.25, 0.65, 0.25, '#dcc283'); K.sb(x, y + 0.6, z, 0.4, 0.4, 0.4, '#e2c98a'); K.round(x, z, 0.65); }
+    // the dunes: palms and sand fences
+    for (const [x, z] of [[-34, 2], [-18, -4], [10, 2], [24, -2], [36, 8], [-44, 8]]) if (K.T.inside(x, z) && !L.kind(x, z)) beachPalm(K, x, z, 0.95);
+    // Lighthouse Point
+    lighthouse(K, 53.5, -40.5, 11);
+    K.bench(48.6, -36.2, Math.PI * 0.75); K.telescope(55.6, -35.6, -0.6);
+    K.sb(52, K.gy(52, -36) + 0.02, -36, 2.4, 0.04, 2.4, '#d6c9a6');
+    // the sea cave: a glowing pool and an old chest
+    K.below(() => { const y = 0.1; box(K.root, 1.6, 0.05, 1.2, M.orb, 40.6, y + 0.03, -52.6); K.sb(38.4, y + 0.25, -54.6, 0.8, 0.5, 0.5, '#6d4c33'); K.sb(38.4, y + 0.52, -54.6, 0.84, 0.08, 0.54, '#c9a227'); K.round(40.6, -52.6, 0.8); K.round(38.4, -54.6, 0.5); wSpot(K, 39.5, -51.4, 'hidden:seacave', 'mound', 0); });
+    // the cove behind the arch: driftwood, an old fire ring, shells
+    { const y = K.gy(-57, -38); K.sb(-58.4, y + 0.15, -40.5, 2.2, 0.3, 0.35, '#9c7b57'); for (let k = 0; k < 7; k++) { const a = (k / 7) * Math.PI * 2; K.sb(-55.4 + Math.cos(a) * 0.5, y + 0.08, -37 + Math.sin(a) * 0.5, 0.22, 0.16, 0.22, '#8a8a8a'); } K.round(-55.4, -37, 0.6); for (const [x, z] of [[-57.6, -35.4], [-53.8, -39.6]]) K.sb(x, y + 0.03, z, 0.14, 0.06, 0.12, '#f8bbd0'); wSpot(K, -58, -36.4, 'hidden:cove', 'mound', 0); }
+    for (const [x, z, s] of [[-41, -24, 1.1], [-38, -40, 0.9], [-45, -46, 1.2], [29, -42, 1.0], [31, -48, 0.8]]) if (K.T.inside(x, z) && !L.crag(x, z)) K.rock(x, z, s, false);
+    for (const [x, z, look] of [[-10, 6, 'bush'], [16, -6, 'bush'], [-26, -22, 'mound'], [10, -22, 'mound'], [-36, -30, 'mound'], [40, -10, 'bush'], [58, -24, 'bush'], [-50, -20, 'mound']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, 'sniff', look, look === 'mound' ? 0 : 0.42);
+    q.solidSea = solidSea;
+    return { q, vendors, water, ponds: [], solid: solidSea };
+  }
+  BEACH_A.theme = BEACH_THEME;
+  BEACH_A.dress = (K) => beachDressA(K, BEACH_A);
+  BEACH_A.tint = (x, z, hh) => (inPoly(BEACH_A.HEAD, x, z) && hh > 11 ? ['#8fb466', '#86ac5e', '#97bb6d'] : z > -13 ? ['#e0c98c', '#d9c184', '#e6d095'] : z > -20 ? ['#d8cbb2', '#d0c3aa', '#dfd3bb'] : z < -38 ? ['#cdb27a', '#c7ab72', '#d4b982'] : null);
+  BEACH_A.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : inPoly(BEACH_A.HEAD, x, z) && hh > 11 ? 'grass' : z > -13 ? 'marram' : z > -38 ? 'sand' : 'none');
+  BEACH_A.loopPath = 0;
+  BEACH_A.range = { idle: 0, perUnit: 0 };
+  BEACH_A.spawn = [0, 16];
+  BEACH_A.secrets = [
+    { id: 'cove', name: 'The hidden cove', rects: [WR(-62, -44, -50, -32)], hint: 'The rocks at the west end of the beach have a hole right through them. On calm days you can hear waves on the other side.' },
+    { id: 'seacave', name: 'The sea cave', rects: [WR(35, -57, 43, -50)], under: true, tide: true, hint: 'When the tide is very low, a strip of sand shows at the foot of Lighthouse Point. Most people never notice.' },
+  ];
+  BEACH_A.meet = [['the pier', -20, -34], ['the lighthouse', 50, -35], ['the beach huts', -20, -17], ['the kiosk', 6, -18.5]];
+  BEACH_A.lookout = WR(44, -46, 60, -30);
+  BEACH_A.trickSpots = [];
+  // an old wooden shipwreck lying on its side in the sand
+  function shipwreck(K, x, z, rot) {
+    const y = 0, g = pivot(K.root, x, y, z); g.rotation.y = rot;
+    const wood = ['#6d4c33', '#5d4029', '#7a5638'];
+    for (let k = -5; k <= 5; k++) { const w = 3.2 - Math.abs(k) * 0.22; box(g, 0.9, 1.2 + (5 - Math.abs(k)) * 0.12, w, wood[(k + 5) % 3], k * 0.9, 0.5, 0); }
+    for (let k = -4; k <= 4; k += 2) box(g, 0.16, 1.4, 3.6, '#4e342e', k * 0.9, 1.4, 0);
+    box(g, 0.3, 4.6, 0.3, '#5d4029', 0.6, 2.4, 0.2).rotation.z = 0.35;
+    box(g, 2.6, 0.1, 0.1, '#5d4029', 1.4, 4.0, 0.2).rotation.z = 0.35;
+    const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot)), hw = (c * 10 + s * 3.4) / 2, hd = (s * 10 + c * 3.4) / 2;
+    K.solid(x - hw, z - hd, x + hw, z + hd);
+  }
+  function beachDressB(K, P) {
+    const q = {}, L = K.L, { HIGH, LOW } = P;
+    const STRIP = WR(51, -63, 57.5, -52), PIER = WR(-25, -66, -23, -38);
+    const caveR = WR(49, -71, 61, -58);
+    const dryAt = (x, z) => K.gy(x, z) > 0.3 || inRect(PIER, x, z) || (q.strip && inRect(STRIP, x, z)) || inRect(caveR, x, z);
+    const solidSea = beachSea(K, q, HIGH, LOW, dryAt);
+    beachCommon(K, q, { pools: [[-14, -50], [-2, -52], [24, -51]], digs: [[-32, -32], [-18, -36], [-6, -38], [6, -34], [16, -36], [28, -32], [36, -38], [-12, -29]], crabs: [[-20, -40.5], [-4, -40.4], [14, -40.6], [30, -40.4]], pier: { x: -24, z0: -38, z1: -66 }, disc: [-8, -31] });
+    const strip = box(K.root, STRIP.x1 - STRIP.x0, 0.1, STRIP.z1 - STRIP.z0, '#c7a86a', (STRIP.x0 + STRIP.x1) / 2, 0.05, (STRIP.z0 + STRIP.z1) / 2);
+    strip.visible = false; strip.userData.noBake = true;
+    for (let i = 0; i < 12; i++) box(strip, 0.28, 0.1, 0.22, i % 2 ? '#9e9e9e' : '#8d8577', K.r() * 4 - 2, 0.08, K.r() * 8 - 4);
+    q.stripMesh = strip; q.stripRect = STRIP;
+    // huts on stilts in a row on the sand
+    const hutCols = ['#4db6ac', '#ffd54f', '#e57373', '#64b5f6', '#ba68c8'];
+    for (let k = 0; k < 5; k++) { const x = 16 + k * 4.4, z = -23.5; beachHut(K, x, z, Math.PI, hutCols[k]); }
+    // the landing where the boardwalk comes down: the kiosk and a shower
+    const vendors = [wStall(K, 'kiosk', -12, -27.5, Math.PI, { counter: '#4fc3f7', wall: '#0288d1', awning: '#ff7043', top: '#fff8e1', shirt: '#ffca28', hair: '#6d4c41', goods: ['🍦', '🏐', '👒'] })];
+    const water = (() => { const x = 3.5, z = -27, y = K.gy(x, z); K.sb(x, y + 0.25, z, 0.6, 0.5, 0.6, '#e0e0e0'); K.sb(x, y + 1.4, z - 0.2, 0.1, 1.6, 0.1, '#7d8a94'); K.sb(x, y + 0.05, z - 0.65, 0.44, 0.1, 0.44, '#3d7fd6'); const d = emojiSprite('💧', 0.45); d.position.set(x, y + 2.3, z); K.root.add(d); K.round(x, z, 0.45); return { pos: new V3(x, 0, z), bowl: new V3(x, 0, z - 0.65), taken: null }; })();
+    K.sign(2, 10.5, '🏖️ Over the dunes', 0);
+    // the shipwreck on the flats, the harbour light at the end of the jetty
+    shipwreck(K, 8, -49, 0.5);
+    { const x = -24, z = -65.2; for (let i = 0; i < 4; i++) K.sb(x, 0.6 + i * 0.6, z, 1.1, 0.6, 1.1, i % 2 ? '#2e7d32' : '#fafafa'); K.box(0.6, 0.5, 0.6, M.lamp, x, 3.3, z); }
+    [[-30, -31], [-20, -26.5], [22, -31], [34, -28]].forEach(([x, z], k) => beachUmbrella(K, x, z, k));
+    // the sea stack's cave: a glowing pool and a chest
+    K.below(() => { const y = 0.1; box(K.root, 1.2, 0.05, 1.0, M.orb, 57.4, y + 0.03, -64.2); K.sb(55.2, y + 0.25, -64.4, 0.8, 0.5, 0.5, '#6d4c33'); K.sb(55.2, y + 0.52, -64.4, 0.84, 0.08, 0.54, '#c9a227'); K.round(57.4, -64.2, 0.6); K.round(55.2, -64.4, 0.5); wSpot(K, 56.6, -62.4, 'hidden:seacave', 'mound', 0); });
+    // the hidden hollow in the dunes
+    { const y = K.gy(37, -10); K.sb(35, y + 0.15, -12.4, 2.2, 0.3, 0.35, '#9c7b57'); for (let k = 0; k < 7; k++) { const a = (k / 7) * Math.PI * 2; K.sb(38.4 + Math.cos(a) * 0.5, y + 0.08, -9 + Math.sin(a) * 0.5, 0.22, 0.16, 0.22, '#8a8a8a'); } K.round(38.4, -9, 0.6); K.sb(36.4, y + 0.03, -7.6, 0.14, 0.06, 0.12, '#f8bbd0'); wSpot(K, 35.6, -9.2, 'hidden:cove', 'mound', 0); }
+    for (const [x, z] of [[-30, 10], [-14, 13], [16, 14], [30, 8], [-40, -6], [-56, -8], [-60, -30]]) if (K.T.inside(x, z) && !L.kind(x, z) && !L.crag(x, z)) beachPalm(K, x, z, 1);
+    for (const [x, z, look] of [[-22, 12, 'bush'], [24, 12, 'bush'], [-40, -14, 'bush'], [-28, -36, 'mound'], [12, -30, 'mound'], [40, -30, 'mound'], [-62, -40, 'bush'], [44, -42, 'mound']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, 'sniff', look, look === 'mound' ? 0 : 0.42);
+    return { q, vendors, water, ponds: [], solid: solidSea };
+  }
+  BEACH_B.theme = BEACH_THEME;
+  BEACH_B.dress = (K) => beachDressB(K, BEACH_B);
+  BEACH_B.tint = (x, z, hh) => (inPoly(BEACH_B.STACK, x, z) ? ['#a69a88', '#9a8f7e', '#b0a492'] : z > -2 && z < 19 && hh < 1.2 ? ['#a9c27a', '#9fb872', '#b2c983'] : z < -40 ? ['#cdb27a', '#c7ab72', '#d4b982'] : null);
+  BEACH_B.tufts = (x, z, hh, zone, n, cr) => (cr ? (inPoly(BEACH_B.STACK, x, z) ? 'none' : 'marram') : z > -2 && hh < 1.2 ? 'grass' : z > -24 ? 'marram' : z > -40 ? 'sand' : 'none');
+  BEACH_B.loopPath = 0;
+  BEACH_B.range = { idle: 0, perUnit: 0 };
+  BEACH_B.spawn = [0, 16];
+  BEACH_B.secrets = [
+    { id: 'cove', name: 'The hidden cove', rects: [WR(30, -16, 44, -4)], hint: 'Behind the beach huts the dunes are highest. A narrow sandy gap goes in there from the land side, between two big dunes.' },
+    { id: 'seacave', name: 'The sea cave', rects: [WR(54, -66, 59, -61.5)], under: true, tide: true, hint: 'The sea stack stands alone off the east end of the beach. At the very lowest tide, they say, you can walk there dry-pawed.' },
+  ];
+  BEACH_B.meet = [['the boardwalk', 4, -10], ['the shipwreck', 2, -44], ['the jetty', -24, -36], ['the kiosk', -12, -30]];
+  BEACH_B.lookout = WR(-2, -12, 10, -5);
+  BEACH_B.trickSpots = [];
+
+  // ---------- Alpine Meadow, plan A: "The Horn" ----------
+  // A green valley with a lake, and one great peak to climb. The trail leaves the valley at the foot of the Horn and
+  // zig-zags up its south face, cut into the rock: past the Alp (a grassy ledge with a hut), over the crevasse on a
+  // plank bridge, round the last cone of rock to the summit cross. You can only get to the top by walking up.
+  const ALPINE_A = (() => {
+    const HORN = wCone(6, -112, 56, 28.5, 1.5);
+    const aA = Math.PI / 2 + 0.72, aB = Math.PI / 2 - 0.72;
+    const SW = wSwitchbacks(HORN, 2.4, [8.6, 7.2, 4.6], aA, aB, 2.5);
+    // the last part winds round the summit cone
+    const sp = [], sh = [], h3 = 2.4 + 8.6 + 7.2 + 4.6, a0 = aB, turns = 0.95;
+    for (let k = 1; k <= 26; k++) { const t = k / 26, a = a0 - t * Math.PI * 2 * turns, h = h3 + (27.6 - h3) * Math.min(1, t / 0.9), r = Math.max(3.4, HORN.rAt(h) + 1.0); sp.push([+(HORN.cx + Math.cos(a) * r).toFixed(2), +(HORN.cz + Math.sin(a) * r).toFixed(2)]); sh.push(h); }
+    const UP = SW.pts.concat(sp), UPH = SW.hs.concat(sh);
+    // from the valley to the foot of the trail
+    const foot = UP[0];
+    const APPROACH = [[4, -8], [8, -22], [12, -36], [foot[0] + 2, foot[1] + 6], foot];
+    const nLeg = (SW.pts.length - 1) / 3;
+    const ALP = UP[Math.round(nLeg)], LEDGE = UP[Math.round(nLeg * 3)];
+    const N = pkNoise(17);
+    const valley = (x, z) => {
+      let h = 0.35 + 1.3 * clamp(-z / 55, 0, 1) + 0.9 * N.fbm(x / 22, z / 22, 3);
+      h += 3.2 * clamp((Math.abs(x) - 40) / 22, 0, 1) * (1 + 0.4 * N.fbm(x / 9, z / 9, 2));   // the valley's sides rise
+      h *= 1 - 0.9 * clamp((z - 4) / 12, 0, 1);
+      return h;
+    };
+    // the massif: the Horn, a lower peak to the west joined by a ridge, a long shoulder running south-east, gullies down every face
+    const capsule = (x, z, ax, az, bx, bz, ha, hb, R) => { const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz, t = L2 ? clamp(((x - ax) * dx + (z - az) * dz) / L2, 0, 1) : 0, d = Math.hypot(x - ax - dx * t, z - az - dz * t); return d >= R ? 0 : (ha + (hb - ha) * t) * (1 - d / R); };
+    const mtn = (x, z) => {
+      const [wx, wz] = N.warp(x, z, 0.8);
+      const d = Math.hypot(x - HORN.cx, z - HORN.cz), a = Math.atan2(z - HORN.cz, x - HORN.cx);
+      let h = HORN.h(wx, wz);
+      h = Math.max(h, capsule(wx, wz, -30, -128, -30, -128, 21, 21, 30));                 // the West Peak
+      h = Math.max(h, capsule(wx, wz, 0, -118, -30, -128, 24, 19, 16));                  // the ridge between them
+      h = Math.max(h, capsule(wx, wz, 10, -108, 46, -80, 17, 6.5, 19));                  // the long south-east shoulder
+      if (h <= 0) return 0;
+      // gullies and ribs running down the faces, and rough rock
+      const rib = 3.2 * N.fbm(a * 5.5 + 3, d / 9, 2) * clamp(h / 7, 0, 1) * clamp((d - 6) / 10, 0, 1);
+      return h + rib + 0.5 * (hash2(Math.floor(x) * 1.3, Math.floor(z) * 0.7) - 0.5) * clamp(h / 5, 0, 1);
+    };
+    const MEADOW = pkBlob(-46, -62, 13, 0.2, 31, 26, 1.0, 1.25);
+    const plan = {
+      id: 'a', loc: 'alpine', seed: 61, mapVer: 1, gateW: 3,
+      X0: -66, X1: 66, Z0: -172, Z1: 23,
+      outline: [[-4, 19], [-26, 19], [-48, 10], [-62, -18], [-64, -60], [-62, -110], [-56, -150], [-32, -168], [8, -170], [42, -160], [60, -132], [64, -84], [62, -40], [54, -4], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground: (x, z) => Math.max(valley(x, z), mtn(x, z)),
+      steep: (x, z) => mtn(x, z) > valley(x, z) + 1.1,
+      plateaus: [{ id: 'meadow', poly: MEADOW, h: 6.2, rim: 1, top: 0.5, cliff: MEADOW.map((_, k) => k), face: ['#9aa0a6', '#8f959b'] }],
+      lakes: [{ id: 'lake', lobes: [{ x: -24, z: -30, rx: 10.5, rz: 7.2, a: 1.4 }], level: 0.45 }],
+      creeks: [{ pts: [[-14, -26], [-8, -16], [-9, -4], [-14, 8], [-18, 19]], w: 1.6, top: 0.4, bottom: -0.4 }],
+      paths: [
+        { id: 'valley', pts: [[0, 18], [3, 6], [4, -8], [2, -22], [-8, -36], [-22, -42.5], [-36, -38], [-40, -26], [-34, -16], [-22, -14], [-10, -10], [-4, 4], [0, 18]], closed: true, w: 2.0, kind: 'dirt' },
+        { id: 'horn', pts: APPROACH.slice(0, -1).concat(UP), hs: [0.9, 1.3, 1.8, 2.1].concat(UPH), w: 2.0, kind: 'gravel', flatten: true },
+        { id: 'gap', pts: [[-38, -27], [-46, -31], [-51, -37], [-51.5, -45.5], [-48, -55]], hs: [1.6, 2.6, 4.2, 6.2, 6.2], w: 1.8, kind: 'dirt', walls: 2.6, cut: 3.2 },
+      ],
+      flats: [
+        { rect: WR(-5, 11, 5, 19), h: 0.3, soft: 4 },
+        { c: [ALP[0], ALP[1], 6.5], h: 11.0, soft: 0 },
+        { c: [LEDGE[0], LEDGE[1], 4.2], h: 22.6, soft: 0 },
+        { c: [HORN.cx, HORN.cz, 3.4], h: 27.7, soft: 0 },
+      ],
+      decks: [],
+      tunnels: [{ id: 'icecave', pts: [[LEDGE[0] + (HORN.cx - LEDGE[0]) * 0.16, LEDGE[1] + (HORN.cz - LEDGE[1]) * 0.16], [LEDGE[0] + (HORN.cx - LEDGE[0]) * 0.42, LEDGE[1] + (HORN.cz - LEDGE[1]) * 0.42]], w: 2.4, floors: [22.6, 22.6], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: LEDGE[0] + (HORN.cx - LEDGE[0]) * 0.47, z: LEDGE[1] + (HORN.cz - LEDGE[1]) * 0.47, r: 2.2, floor: 22.6, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[ALP[0], ALP[1], 'CP2 alp'], [LEDGE[0], LEDGE[1], 'CP3 ledge'], [HORN.cx, HORN.cz, 'CP4 summit'], [-24, -43, 'CP1 lake'], [foot[0], foot[1], 'foot']];
+    plan.UP = UP; plan.HORN = HORN; plan.ALP = ALP; plan.LEDGE = LEDGE; plan.MEADOW = MEADOW;
+    return plan;
+  })();
+  // ---------- Alpine Meadow, plan B: "Glacier Valley" ----------
+  // A deep valley carved by an old glacier, a river down its west side, a waterfall at its head with an ice grotto behind
+  // the falling water. The trail climbs the east wall in two long zig-zags to a high plateau with a tarn, then follows a
+  // narrow ridge north, drops on both sides, up to the summit. Across the covered bridge, a gully leads to a hidden meadow.
+  const ALPINE_B = (() => {
+    const N = pkNoise(23);
+    const floor = (x, z) => 0.4 + 0.7 * N.fbm(x / 18, z / 18, 2) + clamp(-z / 150, 0, 1) * 0.8;
+    const capsule = (x, z, ax, az, bx, bz) => { const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz, t = L2 ? clamp(((x - ax) * dx + (z - az) * dz) / L2, 0, 1) : 0; return [Math.hypot(x - ax - dx * t, z - az - dz * t), t]; };
+    const RA = [38, -84], RB = [26, -142];
+    const ground = (x, z) => {
+      const [wx, wz] = N.warp(x, z, 0.35), f = floor(x, z), rough = 0.4 * (hash2(Math.floor(x) * 0.7, Math.floor(z) * 1.3) - 0.5);
+      let h = f;
+      h += clamp((-14 - wx) * 0.85, 0, 12) + (wx < -14 ? rough : 0);                          // the west wall
+      const east = clamp((wx - 12) * 0.72, 0, 12.6);
+      const plateau = wz > -84 && wz < -8;                                                     // the east plateau stops north and south
+      h += plateau ? east : clamp((wx - 12) * 0.85, 0, 9) + (wx > 13 ? rough : 0);
+      h += clamp((-94 - wz) * 0.9, 0, 15) * (wx > -14 && wx < 14 ? 1 : 0.6);                   // the headwall at the north end
+      if (plateau && wx > 30) h += 0.8 * N.fbm(x / 9, z / 9, 2);
+      // the ridge: a knife edge from the plateau's north end up to the summit
+      const [d, t] = capsule(x, z, RA[0], RA[1], RB[0], RB[1]), crest = 13.4 + 11.8 * t;
+      h = Math.max(h, crest - d * 1.25 + (d > 1.2 ? rough * 2 : 0));
+      return h;
+    };
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    // the zig-zags up the east wall: on the wall, height h is at x = 12 + (h - floor) / 0.72
+    const wallX = (h, z) => 12 + (h - floor(14, z)) / 0.72;
+    const zig = [], zigH = [];
+    for (let k = 0; k <= 12; k++) { const t = k / 12, h = 1.2 + 5.9 * t, z = -24 - 32 * t; zig.push([+wallX(h, z).toFixed(2), z]); zigH.push(h); }
+    for (let k = 1; k <= 12; k++) { const t = k / 12, h = 7.1 + 6.1 * t, z = -56 + 30 * t; zig.push([+wallX(h, z).toFixed(2), z]); zigH.push(h); }
+    const top = zig[zig.length - 1];
+    const plat = [[top[0] + 2.5, top[1]], [37, -40], [41, -54], [40, -68], [RA[0] + 0.5, RA[1] + 5], [RA[0], RA[1]]];
+    const ridge = [];
+    for (let k = 0; k <= 20; k++) { const t = k / 20; ridge.push([RA[0] + (RB[0] - RA[0]) * t, RA[1] + (RB[1] - RA[1]) * t]); }
+    const RIDGE_H = ridge.map((_, k) => 13.6 + 11.6 * (k / 20));
+    const platH = plat.map((p) => ground(p[0], p[1]));
+    platH[0] = 13.2; platH[platH.length - 1] = 13.6;
+    const BIV = ridge[10], SUM = RB;
+    const MEADOW = pkBlob(-29, -46, 9, 0.2, 13, 22, 1.0, 1.3);
+    const plan = {
+      id: 'b', loc: 'alpine', seed: 73, mapVer: 1, gateW: 3,
+      X0: -46, X1: 62, Z0: -158, Z1: 23,
+      outline: [[-4, 19], [-20, 19], [-38, 6], [-44, -30], [-42, -90], [-30, -120], [-10, -130], [8, -150], [30, -156], [46, -140], [50, -100], [58, -80], [60, -40], [52, -4], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => slope(x, z) > 0.62,
+      plateaus: [{ id: 'meadow', poly: MEADOW, h: 4.4, rim: 1, top: 0.4, sink: true, cliff: MEADOW.map((_, k) => k), face: ['#9aa0a6', '#8f959b'] }],
+      lakes: [{ id: 'pool', lobes: [{ x: -4, z: -90, rx: 5.2, rz: 4.2, a: 0.6 }], level: 0.55 }, { id: 'tarn', lobes: [{ x: 47, z: -60, rx: 5.5, rz: 7, a: 2 }], level: 12.9 }],
+      creeks: [{ pts: [[-6, -86], [-9, -70], [-10, -50], [-11, -30], [-10, -10], [-12, 4], [-15, 19]], w: 3.6, top: 0.45, bottom: -0.6 }],
+      paths: [
+        { id: 'valley', pts: [[0, 18], [4, 4], [6, -20], [5, -46], [4, -72], [2, -84], [-2, -82], [-4, -66], [-3, -44], [-2, -20], [-3, 2], [0, 18]], closed: true, w: 2.2, kind: 'dirt' },
+        { id: 'wall', pts: [[6, -22], [10, -23]].concat(zig), hs: [1.1, 1.15].concat(zigH), w: 2.0, kind: 'gravel' },
+        { id: 'plateau', pts: plat, hs: platH, w: 2.0, kind: 'gravel' },
+        { id: 'ridge', pts: ridge, hs: RIDGE_H, w: 2.0, kind: 'gravel' },
+        { id: 'gully', pts: [[-3, -40], [-8, -40], [-14, -40], [-17, -46], [-19.5, -54], [-24, -52.5], [-27, -48]], hs: [1.0, 1.0, 1.0, 2.0, 3.4, 4.4, 4.4], w: 1.8, kind: 'dirt', walls: 2.4, cut: 3 },
+      ],
+      flats: [
+        { rect: WR(-5, 11, 5, 19), h: 0.4, soft: 4 },
+        { c: [BIV[0], BIV[1], 2.8], h: RIDGE_H[10], soft: 0 },
+        { c: [SUM[0], SUM[1], 3.4], h: 25.3, soft: 0 },
+        { c: [40.5, -61, 3.5], h: 13.4, soft: 2 },
+      ],
+      decks: [{ kind: 'bridge', rect: WR(-13.8, -41.2, -7.2, -38.8), axis: 'x', h: 1.05 }],
+      tunnels: [{ id: 'icecave', pts: [[3.4, -93], [4, -97.5], [3, -101]], w: 2.6, floors: [0.8, 0.8, 0.8], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: 2.6, z: -102.5, r: 2.6, floor: 0.8, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[-3, -40, 'bridge'], [40.5, -61, 'CP2 tarn'], [BIV[0], BIV[1], 'CP3 biv'], [SUM[0], SUM[1], 'CP4 sum'], [2.6, -102.5, 'ice'], [-29, -46, 'meadow'], [zig[12][0], zig[12][1], 'hairpin']];
+    Object.assign(plan, { BIV, SUM, MEADOW, ZIG: zig });
+    return plan;
+  })();
+
+  // ---------- Alpine Meadow: the look and the things in it ----------
+  const ALPINE_THEME = {
+    grass: ['#86ba5c', '#7db255', '#8fc163'], outside: '#76a84e', outsideB: '#70a049',
+    side: '#7a8a5a', rock: '#9aa0a6', stair: '#b9b2a4', stairSide: '#a39c8f', face: ['#9aa0a6', '#8f959b'], earth: '#7d6a52',
+    kinds: { gravel: ['#cdbf9c', '#c4b692', '#d5c8a6'], dirt: ['#b39b74', '#aa926c', '#bba37c'], dirtEdge: ['#8fae66', '#88a660', '#96b46c'] },
+    // the mountain: turf low down, grey rock above, snow on top
+    crag: (x, z, hh, j) => (hh > 18.5 + j * 1.5 ? (j < 0.5 ? '#eef2f7' : '#e3e9f0') : hh > 9 + j * 2 ? ['#9aa0a6', '#8f959b', '#a6abb1'][Math.floor(j * 3)] : ['#8c9878', '#929d7e', '#9a9f86', '#9a9a8a'][Math.floor(j * 4)]),
+    cragSide: (x, z, hh) => (hh > 19 ? (hash2(x, z) < 0.5 ? '#dfe6ee' : '#cfd8e2') : hh > 9 ? (hash2(x, z) < 0.5 ? '#8a9097' : '#7e848b') : (hash2(x, z) < 0.5 ? '#8c8a7c' : '#7f7d70')),
+    edge: 'rock', edgeCols: ['#8f949a', '#9aa0a6', '#858a90'], edgeOpts: { h: 2.8, v: 3.6, cap: ['#8c9878', '#929d7e'] },
+    water: { deep: '#3d8fc4', mid: '#4fa3d4', shallow: '#76c0e4', creek: '#77c4ec' },
+    gatePost: '#8d6e4c', gateTop: '#6d4c33',
+    tuftLooks: {
+      meadow: { n: 3, p: 0.6, h: [0.16, 0.2], cols: ['#86b85a', '#9cc463', '#7fb054'], fl: 0.22, flc: ['#e91e63', '#ffeb3b', '#ffffff', '#8e24aa', '#29b6f6', '#ff7043'] },
+      alp: { n: 2, p: 0.5, h: [0.1, 0.1], cols: ['#8fb15e', '#9cb867', '#87a858'], fl: 0.12, flc: ['#ffffff', '#fff59d', '#ce93d8'] },
+      scree: { n: 1, p: 0.25, h: [0.06, 0.06], w: 0.22, cols: ['#a3a8ad', '#9097a0', '#b5b9bd'] },
+    },
+    beyond: (K, FAR) => wRanges(K, FAR, { floor: '#6f9e55', h: 60, hv: 60, d0: 190, d1: 300 }),
+  };
+  // the four checkpoints: a post with a red flag that turns green when you touch it
+  function alpineFlag(K, q, x, z, n) {
+    const y = K.gy(x, z), g = pivot(K.root, x, y, z);
+    g.userData.noBake = true;
+    box(g, 0.1, 2.2, 0.1, '#795548', 0, 1.1, 0);
+    const flag = box(g, 0.7, 0.45, 0.04, '#e53935', 0.38, 1.9, 0);
+    box(g, 0.6, 0.3, 0.6, '#9e9e9e', 0, 0.15, 0);
+    const num = textSprite(String(n), 0.4); num.position.set(0, 2.6, 0); g.add(num);
+    K.round(x, z, 0.3);
+    q.flags.push({ g, flag, pos: new V3(x, y, z), n });
+    K.taken.push([x, z, 1.5]);
+  }
+  function alpineCommon(K, q) {
+    const r = K.r;
+    // drifting petals in the wind (they follow you), snow patches for winter
+    const P = 70;
+    const pm = new THREE.InstancedMesh(geo(0.07, 0.03, 0.07), new THREE.MeshLambertMaterial({ color: '#ffffff' }), P);
+    const pc = ['#f8bbd0', '#ffffff', '#fff59d'].map((c) => new THREE.Color(c)), pdata = [];
+    for (let k = 0; k < P; k++) { pdata.push([(r() * 2 - 1) * 14, 0.3 + r() * 2, (r() * 2 - 1) * 14, r() * 6]); pm.setColorAt(k, pc[k % 3]); }
+    pm.frustumCulled = false; pm.userData.noBake = true;
+    K.root.add(pm);
+    q.petals = { mesh: pm, data: pdata };
+    q.snow = pivot(K.root); q.snow.userData.noBake = true;
+    for (let k = 0, n = 0; k < 900 && n < 90; k++) {
+      const x = K.L.X0 + r() * (K.L.X1 - K.L.X0), z = K.L.Z0 + r() * (K.L.Z1 - K.L.Z0);
+      if (!K.T.inside(x, z) || K.L.crag(x, z) || K.L.kind(x, z) || K.L.water(x, z) !== null) continue;
+      box(q.snow, 0.8 + r() * 1.5, 0.05, 0.6 + r() * 1.2, '#f5f8fc', x, K.gyUp(x, z) + 0.03, z); n++;
+    }
+    q.snow.visible = false;
+  }
+  // a summit cross with a little box for the summit book, and a cairn
+  function summitCross(K, x, z) {
+    const y = K.gy(x, z);
+    K.sb(x, y + 0.2, z, 1.2, 0.4, 1.2, '#9e9e9e'); K.sb(x, y + 1.9, z, 0.26, 3.4, 0.26, '#7a5236'); K.sb(x, y + 2.9, z, 1.7, 0.24, 0.24, '#7a5236');
+    K.sb(x + 0.3, y + 1.3, z + 0.16, 0.36, 0.3, 0.2, '#b0b8bf');
+    const g = pivot(K.root, x, y + 3.6, z); g.userData.noBake = true; const fl = pivot(g); box(fl, 0.05, 0.05, 0.05, '#e53935', 0, 0, 0);
+    K.round(x, z, 0.75);
+  }
+  function cairn(K, x, z, s = 1) { const y = K.gy(x, z); for (let k = 0; k < 4; k++) K.sb(x, y + (0.12 + k * 0.24) * s, z, (0.9 - k * 0.2) * s, 0.24 * s, (0.9 - k * 0.2) * s, k % 2 ? '#b0b0b0' : '#9e9e9e'); K.round(x, z, 0.45 * s); }
+  // red-and-white paint marks on posts along a trail
+  function trailMarks(K, pi, every = 14) {
+    K.along(pi, every, 1.6, (x, z) => { const y = K.gy(x, z); K.sb(x, y + 0.5, z, 0.16, 1.0, 0.16, '#8d6e4c'); K.sb(x, y + 0.82, z, 0.18, 0.12, 0.18, '#e53935'); K.sb(x, y + 0.7, z, 0.18, 0.12, 0.18, '#ffffff'); K.round(x, z, 0.12); });
+  }
+  // cows that graze where the plan says (game.js walks them about)
+  function alpineCows(K, q, list, pasture) {
+    for (const [x, z] of list) {
+      const c = buildCritter('cow'); c.position.set(x, K.gy(x, z), z); c.rotation.y = K.r() * 6; K.root.add(c);
+      const col = { x, z, r: 0.8 }; K.colliders.push(col);
+      q.cows.push({ g: c, col, target: null, t: K.r() * 5, met: false });
+    }
+    q.pasture = pasture;
+  }
+  function edelweiss(K, poly, n, y) {
+    const fl = new THREE.InstancedMesh(geo(0.12, 0.12, 0.12), new THREE.MeshLambertMaterial({ color: '#ffffff' }), n), cols = ['#ffffff', '#fff59d', '#ffffff', '#ce93d8'].map((c) => new THREE.Color(c));
+    let i = 0;
+    const xs = poly.map((p) => p[0]), zs = poly.map((p) => p[1]);
+    for (let k = 0; k < n * 30 && i < n; k++) { const x = Math.min(...xs) + K.r() * (Math.max(...xs) - Math.min(...xs)), z = Math.min(...zs) + K.r() * (Math.max(...zs) - Math.min(...zs)); if (!inPoly(poly, x, z) || !K.T.inside(x, z) || K.L.kind(x, z)) continue; placeInst(fl, i, x, K.gy(x, z) + 0.08, z); fl.setColorAt(i, cols[i % 4]); i++; }
+    fl.count = i; K.root.add(fl);
+  }
+  // trees on the gentle ground (not on rock, paths or water), by a rule
+  function wildForest(K, n, ok, make, minD = 2.4) {
+    const L = K.L, placed = [];
+    for (let t = 0; t < n * 30 && placed.length < n; t++) {
+      const x = L.X0 + K.r() * (L.X1 - L.X0), z = L.Z0 + K.r() * (L.Z1 - L.Z0);
+      if (!K.T.inside(x, z) || !ok(x, z) || !K.free(x, z, 1.1, 1.6) || L.crag(x, z) || K.near(x, z, minD) || placed.some(([a, b]) => Math.hypot(a - x, b - z) < minD)) continue;
+      if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => L.crag(x + a, z + b) || Math.abs(K.gy(x + a, z + b) - K.gy(x, z)) > 0.6)) continue;
+      placed.push([x, z]); make(x, z);
+    }
+    return placed;
+  }
+  function alpineDressA(K, P) {
+    const q = { flags: [], cows: [], petals: null, snow: null };
+    const { ALP, LEDGE, HORN } = P;
+    alpineCommon(K, q);
+    // the valley: the hut by the trailhead, a trough by the gate, cows on the pasture
+    const vendors = [wStall(K, 'hut', 10.5, -3, -Math.PI / 2, { counter: '#a1785a', wall: '#8d5e3c', awning: '#c62828', top: '#d7b98c', shirt: '#2e7d32', hair: '#ffe082', goods: ['🧀', '🎩', '🌼'] })];
+    wChalet(K, 17, -4, -Math.PI / 2, { w: 4.4, d: 5, wall: '#9a6b45', roof: '#6d4029' });
+    const water = wTrough(K, -4.4, 12.4);
+    K.bench(-6, 4, Math.PI / 2);
+    K.sign(6.6, -10.5, '⛰️ Summit 3 h', -0.4);
+    alpineCows(K, q, [[14, -20], [22, -30], [-2, -26]], { x0: -6, x1: 34, z0: -42, z1: -12 });
+    // checkpoint 1 by the lake, 2 on the Alp, 3 on the ledge below the top, 4 on the summit
+    alpineFlag(K, q, -21, -45.4, 1);
+    alpineFlag(K, q, ALP[0] + 2.4, ALP[1] - 1.5, 2);
+    alpineFlag(K, q, LEDGE[0] + 1.8, LEDGE[1] + 1.2, 3);
+    alpineFlag(K, q, HORN.cx + 1.6, HORN.cz + 1.4, 4);
+    // the lake: a little boathouse jetty feel, a bench looking over the water
+    K.bench(-30, -42.5, 0.3);
+    { const x = -14.5, z = -33.5; K.sb(x, K.gy(x, z) + 0.06, z, 2.2, 0.12, 1.2, '#a37a52'); }
+    // the Alp: a little hut, a bench, a cairn
+    wChalet(K, ALP[0] - 3, ALP[1] - 3.2, 0.4, { w: 3.2, d: 3.4, h: 2.2, wall: '#8a6040', roof: '#5d3a24' });
+    K.bench(ALP[0] + 2.2, ALP[1] + 2.6, Math.PI);
+    cairn(K, ALP[0] - 3.6, ALP[1] + 2.6, 0.8);
+    // the ledge: a stone shelter wall against the wind
+    K.oldWall(LEDGE[0] - 2.4, LEDGE[1] - 2.6, 0.9, 0, 4);
+    // the summit
+    summitCross(K, HORN.cx - 0.6, HORN.cz - 1.2);
+    cairn(K, HORN.cx + 1.6, HORN.cz - 1.6, 0.9);
+    K.telescope(HORN.cx - 1.6, HORN.cz + 1.4, 0.5);
+    trailMarks(K, 1, 16);
+    // the ice cave: blue ice inside, a glow, and the hidden spot
+    const ice = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#4fc3f7', emissiveIntensity: 0.35 });
+    const IC = K.L.tunnels.find((t) => t.id === 'icecave');
+    let icx = 0, icz = 0;
+    if (IC) {
+      const room = IC.rooms[0]; icx = room.x; icz = room.z;
+      K.below(() => {
+        for (const [i, j] of IC.cells) { const x = i + 0.5, z = j + 0.5, fl = K.gy(x, z); if (hash2(x * 2, z) < 0.28) { const h = 0.3 + K.r() * 0.7; box(K.root, 0.24, h, 0.24, ice, x + (K.r() - 0.5) * 0.6, fl + h / 2, z + (K.r() - 0.5) * 0.6); } else if (hash2(z, x * 3) < 0.15) K.sb(x, fl + 1.6, z, 0.16, 0.5, 0.16, '#d6eef8'); }
+        K.sb(room.x, K.gy(room.x, room.z) + 0.02, room.z, 3, 0.03, 3, '#d6eef8');
+        wSpot(K, room.x + 0.6, room.z - 0.4, 'hidden:icecave', 'boulder', 0.3);
+      });
+    }
+    // the hidden meadow on its ledge: edelweiss, a bench, a bunny
+    edelweiss(K, P.MEADOW, 170);
+    K.bench(-49, -66, 0.9);
+    wCritter(K, 'bunny', -43, -60, 1);
+    K.round(-43, -60, 0.3);
+    wSpot(K, -45.5, -68, 'hidden:meadow', 'flowers', 0);
+    // boulders by the gap
+    for (const [x, z, s] of [[-45, -36, 1.2], [-48, -27.5, 1], [-36, -20, 0.9]]) if (K.T.inside(x, z) && !K.L.crag(x, z)) K.rock(x, z, s);
+    // trees: larches and spruces on the valley sides and the mountain's foot
+    wildForest(K, 120, (x, z) => (Math.abs(x) > 26 || z < -44) && !K.L.kind(x, z) && K.gy(x, z) < 8 && !inPoly(P.MEADOW, x, z), (x, z) => (K.r() < 0.4 ? wLarch(K, x, z, 0.9 + K.r() * 0.4) : wPine(K, x, z, 0.9 + K.r() * 0.5)), 2.6);
+    // sniff spots
+    for (const [x, z, look] of [[-9, 8, 'boulder'], [8, 9, 'flowers'], [-14, -8, 'signpost'], [12, -16, 'flowers'], [28, -24, 'boulder'], [-30, -22, 'flowers'], [-36, -44, 'boulder'], [18, -40, 'signpost']]) if (K.T.inside(x, z)) wSpot(K, x, z, 'sniff', look, look === 'flowers' ? 0 : 0.42);
+    wSpot(K, ALP[0] - 0.6, ALP[1] - 3.4, 'sniff', 'flowers', 0);
+    void icx; void icz;
+    return { q, vendors, water, ponds: [], extra: { fog: { near: 90, far: 330 } } };
+  }
+  ALPINE_A.theme = ALPINE_THEME;
+  ALPINE_A.dress = (K) => alpineDressA(K, ALPINE_A);
+  ALPINE_A.tufts = (x, z, hh, zone, n, cr) => (cr ? (hh > 9 && hh < 18 ? 'scree' : 'none') : hh > 8 ? 'alp' : 'meadow');
+  ALPINE_A.loopPath = 0;
+  ALPINE_A.range = { idle: 0, perUnit: 0 };
+  ALPINE_A.spawn = [0, 16];
+  ALPINE_A.secrets = [
+    { id: 'icecave', name: 'The ice cave', rects: [WR(ALPINE_A.LEDGE[0] + (ALPINE_A.HORN.cx - ALPINE_A.LEDGE[0]) * 0.47 - 2.4, ALPINE_A.LEDGE[1] + (ALPINE_A.HORN.cz - ALPINE_A.LEDGE[1]) * 0.47 - 2.4, ALPINE_A.LEDGE[0] + (ALPINE_A.HORN.cx - ALPINE_A.LEDGE[0]) * 0.47 + 2.4, ALPINE_A.LEDGE[1] + (ALPINE_A.HORN.cz - ALPINE_A.LEDGE[1]) * 0.47 + 2.4)], high: true, under: true, hint: 'High on the Horn, just below the summit, the rock is cold even in summer. Something in there keeps the snow from melting.' },
+    { id: 'meadow', name: 'The secret meadow', rects: [WR(-58, -78, -34, -47)], high: true, hint: 'Edelweiss only grows where people don’t walk. West of the lake there’s a gap between the boulders that looks like it goes nowhere.' },
+  ];
+  ALPINE_A.meet = [['the lake', -24, -44], ['the Alp', ALPINE_A.ALP[0], ALPINE_A.ALP[1]], ['the summit cross', ALPINE_A.HORN.cx + 1, ALPINE_A.HORN.cz + 2], ['the hut', 8, -3]];
+  ALPINE_A.lookout = WR(ALPINE_A.HORN.cx - 4, ALPINE_A.HORN.cz - 4, ALPINE_A.HORN.cx + 4, ALPINE_A.HORN.cz + 4);
+  ALPINE_A.trickSpots = [];
+  // a covered wooden bridge (the deck is the plan's; this is the roof and the walls)
+  function coveredBridge(K, R, axis = 'x') {
+    const y = K.gy((R.x0 + R.x1) / 2, (R.z0 + R.z1) / 2), along = axis === 'x', len = along ? R.x1 - R.x0 : R.z1 - R.z0, cx = (R.x0 + R.x1) / 2, cz = (R.z0 + R.z1) / 2;
+    const w = along ? R.z1 - R.z0 : R.x1 - R.x0;
+    for (const s of [-1, 1]) {
+      for (let t = -len / 2 + 0.4; t <= len / 2 - 0.3; t += 1.1) { const x = along ? cx + t : cx + s * (w / 2 - 0.05), z = along ? cz + s * (w / 2 - 0.05) : cz + t; K.sb(x, y + 1.2, z, 0.18, 2.4, 0.18, '#6d4c33'); }
+      K.sb(along ? cx : cx + s * (w / 2 - 0.05), y + 0.55, along ? cz + s * (w / 2 - 0.05) : cz, along ? len : 0.1, 0.5, along ? 0.1 : len, '#8d6e4c');
+    }
+    for (let k = 0; k < 4; k++) K.sb(cx, y + 2.5 + k * 0.3, cz, along ? len + 0.6 : w + 1.2 - k * 0.5, 0.3, along ? w + 1.2 - k * 0.5 : len + 0.6, k === 3 ? '#5d3a24' : '#7a4a2c');
+  }
+  function alpineDressB(K, P) {
+    const q = { flags: [], cows: [], petals: null, snow: null };
+    const { BIV, SUM, ZIG } = P;
+    alpineCommon(K, q);
+    const vendors = [wStall(K, 'hut', 9.5, 8, -Math.PI / 2, { counter: '#a1785a', wall: '#8d5e3c', awning: '#c62828', top: '#d7b98c', shirt: '#2e7d32', hair: '#ffe082', goods: ['🧀', '🎩', '🌼'] })];
+    wChalet(K, 15.5, 6, -Math.PI / 2, { w: 4.4, d: 5.2, wall: '#9a6b45', roof: '#6d4029' });
+    const water = wTrough(K, -4.6, 12.2);
+    K.bench(4.6, -8, -Math.PI / 2);
+    alpineCows(K, q, [[7, -30], [-1, -56], [8, -64]], { x0: -6, x1: 11, z0: -78, z1: -14 });
+    coveredBridge(K, WR(-13.8, -41.2, -7.2, -38.8), 'x');
+    K.sign(-1, -36.5, '⛰️ Summit by the ridge', 0);
+    // the checkpoints: the bridge, the tarn, the bivouac on the ridge, the summit
+    alpineFlag(K, q, -2.4, -43.2, 1);
+    alpineFlag(K, q, 39.4, -63.6, 2);
+    alpineFlag(K, q, BIV[0] - 1.6, BIV[1] + 1.2, 3);
+    alpineFlag(K, q, SUM[0] + 1.6, SUM[1] + 1.6, 4);
+    // the waterfall at the head of the valley, and the ice grotto beside it
+    K.waterfall(-4, -95.2, 9.5, 0.6, 3.2, 'x');
+    const ice = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#4fc3f7', emissiveIntensity: 0.35 });
+    const IC = K.L.tunnels.find((t) => t.id === 'icecave');
+    if (IC) K.below(() => {
+      for (const [i, j] of IC.cells) { const x = i + 0.5, z = j + 0.5, fl = K.gy(x, z); if (hash2(x * 2, z) < 0.3) { const h = 0.3 + K.r() * 0.8; box(K.root, 0.24, h, 0.24, ice, x + (K.r() - 0.5) * 0.6, fl + h / 2, z + (K.r() - 0.5) * 0.6); } else if (hash2(z, x * 3) < 0.18) K.sb(x, fl + 1.6, z, 0.16, 0.5, 0.16, '#d6eef8'); }
+      K.sb(2.6, K.gy(2.6, -102.5) + 0.02, -102.5, 3.4, 0.03, 3.4, '#d6eef8');
+      wSpot(K, 3.2, -103, 'hidden:icecave', 'boulder', 0.3);
+    });
+    // the bivouac: a little red tin hut on the ridge
+    { const x = BIV[0] + 1.2, z = BIV[1] - 1.2, y = K.gy(x, z); K.sb(x, y + 0.6, z, 1.8, 1.2, 1.4, '#c62828'); K.sb(x, y + 1.3, z, 2.0, 0.2, 1.6, '#8e1c1c'); K.sb(x + 0.5, y + 0.55, z + 0.71, 0.5, 0.9, 0.04, '#4e342e'); K.solid(x - 0.95, z - 0.75, x + 0.95, z + 0.75); }
+    // posts and a rope along the ridge (the drop is on both sides)
+    K.along(3, 4, 1.3, (x, z) => { const y = K.gy(x, z); K.sb(x, y + 0.45, z, 0.1, 0.9, 0.1, '#6d4c33'); K.round(x, z, 0.1); });
+    summitCross(K, SUM[0] - 0.8, SUM[1] - 1.2);
+    cairn(K, SUM[0] + 1.6, SUM[1] - 1.4, 0.9);
+    K.bench(SUM[0] - 1.4, SUM[1] + 1.6, Math.PI * 0.85);
+    cairn(K, 37, -44, 0.8);
+    K.bench(43, -52, Math.PI * 0.6);
+    trailMarks(K, 1, 12);
+    // the hidden meadow in the hollow of the west wall
+    edelweiss(K, P.MEADOW, 150);
+    K.bench(-31, -42, 1.2);
+    wCritter(K, 'bunny', -27, -50, 2); K.round(-27, -50, 0.3);
+    wSpot(K, -30, -47, 'hidden:meadow', 'flowers', 0);
+    // trees: spruces and larches along the valley floor and up the lower walls
+    wildForest(K, 110, (x, z) => !K.L.kind(x, z) && (K.gy(x, z) < 6 || (x > 30 && z > -84)) && !inPoly(P.MEADOW, x, z) && K.L.waterDist(x, z) > 2.5 && !(Math.abs(x) < 6 && z > 8), (x, z) => (K.r() < 0.4 ? wLarch(K, x, z, 0.9 + K.r() * 0.4) : wPine(K, x, z, 0.9 + K.r() * 0.5)), 2.6);
+    for (const [x, z, look] of [[-6, 6, 'boulder'], [8, -12, 'flowers'], [-6, -26, 'signpost'], [9, -48, 'flowers'], [-6, -74, 'boulder'], [7, -80, 'flowers'], [34, -32, 'boulder'], [44, -44, 'flowers'], [36, -76, 'signpost']]) if (K.T.inside(x, z) && !K.L.crag(x, z)) wSpot(K, x, z, 'sniff', look, look === 'flowers' ? 0 : 0.42);
+    void ZIG;
+    return { q, vendors, water, ponds: [], extra: { fog: { near: 90, far: 330 } } };
+  }
+  ALPINE_B.theme = ALPINE_THEME;
+  ALPINE_B.dress = (K) => alpineDressB(K, ALPINE_B);
+  ALPINE_B.tufts = (x, z, hh, zone, n, cr) => (cr ? (hh > 7 && hh < 18 ? 'scree' : 'none') : hh > 8 ? 'alp' : 'meadow');
+  ALPINE_B.loopPath = 0;
+  ALPINE_B.range = { idle: 0, perUnit: 0 };
+  ALPINE_B.spawn = [0, 16];
+  ALPINE_B.secrets = [
+    { id: 'icecave', name: 'The ice cave', rects: [WR(0, -105.5, 5.5, -96)], under: true, hint: 'At the head of the valley the waterfall comes down a cold rock wall. Dogs who sniff around its east side come back with icy whiskers.' },
+    { id: 'meadow', name: 'The secret meadow', rects: [WR(-38, -60, -20, -33)], high: true, hint: 'Edelweiss only grows where people don’t walk. Cross the covered bridge, and keep going where the rocks close in.' },
+  ];
+  ALPINE_B.meet = [['the covered bridge', -4, -36], ['the tarn', 39, -58], ['the summit cross', ALPINE_B.SUM[0] + 1, ALPINE_B.SUM[1] + 2], ['the hut', 7, 6]];
+  ALPINE_B.lookout = WR(ALPINE_B.SUM[0] - 4, ALPINE_B.SUM[1] - 4, ALPINE_B.SUM[0] + 4, ALPINE_B.SUM[1] + 4);
+  ALPINE_B.trickSpots = [];
+
+  // ---------- Crystal Caves, plan A: "The Great Chasm" ----------
+  // Through the mine mouth into the Great Hall (the miner, a spring). West, the old mine galleries with cart tracks;
+  // east, the Crystal Hall, and a crack in its wall too narrow to notice that opens into the geode. North, the Great
+  // Chasm: a ramp winds down its wall, round the glowing river far below, to a cavern with an underground lake.
+  const CAVES_A = (() => {
+    const N = pkNoise(67);
+    const CH = { x: 0, z: -58, pit: 11.5, ring: 16 };
+    const HALL = pkBlob(0, 4, 12, 0.22, 3, 30, 1.2, 1.0), MINE = pkBlob(-44, -12, 11, 0.25, 5, 28, 1.2, 0.9), CRYS = pkBlob(40, -14, 9.5, 0.25, 7, 26, 1.0, 1.1);
+    const GEODE = pkBlob(55, -36, 4.2, 0.12, 11, 18), LAKEC = pkBlob(-26, -78, 10, 0.25, 13, 26, 1.2, 1.0);
+    const CORR = [{ pts: [[0, -6], [-1, -20], [0, -36], [0, -40.5]], w: 4.6 }, { pts: [[-12, 0], [-24, -4], [-34, -8]], w: 4.2 }, { pts: [[12, 1], [24, -4], [32, -10]], w: 4.2 }, { pts: [[0, 16], [0, 24]], w: 5 },
+      { pts: [[-50, -22], [-48, -40], [-40, -48]], w: 3.6 }];
+    const LOWC = { pts: [[-9.5, -66.5], [-15, -71.5], [-20, -75]], w: 4.4 };
+    const segD = (x, z, P) => { let d = Infinity; for (let k = 0; k < P.length - 1; k++) d = Math.min(d, pkSeg(x, z, P[k][0], P[k][1], P[k + 1][0], P[k + 1][1])); return d; };
+    const wob = (x, z) => 0.9 * N.fbm(x / 4, z / 4, 2);
+    // the ramp round the chasm: from the south (a = PI/2) clockwise to the north-west, down 6
+    const A0 = Math.PI / 2, A1 = -Math.PI * 0.78;
+    const rampT = (x, z) => { let a = Math.atan2(z - CH.z, x - CH.x); let t = (A0 - a) / (A0 - A1); if (t < 0) t += (2 * Math.PI) / (A0 - A1); return t; };
+    const inRing = (x, z) => { const d = Math.hypot(x - CH.x, z - CH.z); return d >= CH.pit && d < CH.ring + wob(x, z) * 0.6; };
+    const inLow = (x, z) => segD(x, z, LOWC.pts) < LOWC.w / 2 + wob(x, z) * 0.4;
+    const open = (x, z) => inLow(x, z) || inPoly(HALL, x, z) || inPoly(MINE, x, z) || inPoly(CRYS, x, z) || inPoly(GEODE, x, z) || inPoly(LAKEC, x, z) || CORR.some((c) => segD(x, z, c.pts) < c.w / 2 + wob(x, z) * 0.5) || Math.hypot(x - CH.x, z - CH.z) < CH.ring + wob(x, z) * 0.6;
+    const floor = (x, z) => {
+      if (inPoly(LAKEC, x, z) || (inLow(x, z) && !inRing(x, z))) return -6;
+      if (inRing(x, z)) { const t = rampT(x, z); return t <= 1 ? -6 * t : 0; }
+      return 0;
+    };
+    const ground = (x, z) => (open(x, z) ? floor(x, z) + 0.15 * N.fbm(x / 5, z / 5, 2) : Math.max(0, floor(x, z)) + 2.3 + 0.6 * N.fbm(x / 3, z / 3, 2));
+    const plan = {
+      id: 'a', loc: 'caves', seed: 71, mapVer: 1, gateW: 2.4,
+      X0: -64, X1: 66, Z0: -96, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-60, 6], [-62, -40], [-50, -92], [-6, -94], [26, -86], [44, -60], [64, -50], [64, -2], [50, 12], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => !open(x, z) || (inRing(x, z) && rampT(x, z) > 1 && rampT(x, z) < 1.15),
+      lakes: [{ id: 'river', c: [CH.x, CH.z, CH.pit], level: -9, look: 'glow', steepBanks: true }, { id: 'lake', lobes: [{ x: -30, z: -84, rx: 6, rz: 4.2, a: 0.4 }], level: -6.45 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [0, 6], [-10, 0], [-30, -6], [-44, -12], [-36, -14], [-20, -6], [0, -4], [20, -2], [36, -12], [28, -6], [10, 2], [0, 18]], closed: true, w: 2.0, kind: 'cave', flatten: false, edge: false },
+        { id: 'crack', pts: [[44, -20], [49, -27], [53, -33]], hs: [0, 0, 0], w: 1.3, kind: 'cave', walls: 1.6, cut: 2, edge: false },
+      ],
+      flats: [],
+      decks: [],
+      tunnels: [],
+      startCell: [0, 17],
+    };
+    // the cracks into the geode are open ground too
+    const o0 = open;
+    plan.marks = [[0, 4, 'hall'], [-44, -12, 'mine'], [40, -14, 'crystal'], [55, -36, 'geode'], [-26, -78, 'lake'], [0, -42, 'chasm S'], [-10, -66, 'ramp end']];
+    Object.assign(plan, { CH, HALL, MINE, CRYS, GEODE, LAKEC, open: o0, floor });
+    return plan;
+  })();
+  // ---------- Crystal Caves, plan B: "The Old Mine" ----------
+  // A timbered adit leads to the miners' junction. Mine tunnels with cart tracks run east to the lift shaft, where
+  // stairs wind down round the shaft's pillar to the lower level and the Mushroom Grotto: a great cavern of giant
+  // glowing mushrooms and a forest of stalagmites. Past it, a narrow passage to the underground lake with an old boat.
+  // From the west tunnel a crawl too low to notice opens into the geode.
+  const CAVES_B = (() => {
+    const N = pkNoise(73);
+    const SH = { x: 32, z: -34, core: 2.6, ring: 7.4 };
+    const JUNC = pkBlob(0, 0, 8.5, 0.22, 3, 26, 1.2, 1.0), GROT = pkBlob(2, -60, 15, 0.22, 5, 34, 1.25, 1.0), LAKEC = pkBlob(-30, -78, 9.5, 0.22, 9, 26, 1.1, 1.0), GEODE = pkBlob(-46, -32, 4.2, 0.12, 11, 18);
+    const TUN = [{ pts: [[0, 24], [0, 6]], w: 4 }, { pts: [[7, 0], [30, 0], [31, -22], [30, -26]], w: 3.8 }, { pts: [[30, -12], [14, -14], [12, -30]], w: 3.6 }, { pts: [[-7, 0], [-26, -4], [-31, -20]], w: 3.8 }];
+    const LOW = [{ pts: [[26, -40], [18, -48], [12, -54]], w: 4.2 }, { pts: [[-10, -66], [-18, -72], [-22, -75]], w: 3.4 }];
+    const segD = (x, z, P) => { let d = Infinity; for (let k = 0; k < P.length - 1; k++) d = Math.min(d, pkSeg(x, z, P[k][0], P[k][1], P[k + 1][0], P[k + 1][1])); return d; };
+    const wob = (x, z) => 0.8 * N.fbm(x / 4, z / 4, 2);
+    const A0 = -Math.PI / 2 + 0.3, SPAN = Math.PI * 1.75;
+    const shT = (x, z) => { const a = Math.atan2(z - SH.z, x - SH.x); let t = (a - A0) / SPAN; while (t < 0) t += (2 * Math.PI) / SPAN; return t; };
+    const inShaft = (x, z) => { const d = Math.hypot(x - SH.x, z - SH.z); return d >= SH.core && d < SH.ring + wob(x, z) * 0.4; };
+    const inLow = (x, z) => inPoly(GROT, x, z) || inPoly(LAKEC, x, z) || LOW.some((c) => segD(x, z, c.pts) < c.w / 2 + wob(x, z) * 0.4);
+    // stalagmites: a forest of pillars in the grotto's east side
+    const stal = (x, z) => inPoly(GROT, x, z) && x > 7 && z < -57 && hash2(Math.floor(x / 2.2) * 3.1, Math.floor(z / 2.2) * 1.7) < 0.24 && Math.hypot(x - 12, z + 55) > 4;
+    const open = (x, z) => inPoly(JUNC, x, z) || inPoly(GEODE, x, z) || inLow(x, z) || inShaft(x, z) || TUN.some((c) => segD(x, z, c.pts) < c.w / 2 + wob(x, z) * 0.4);
+    const floor = (x, z) => {
+      if (inShaft(x, z)) { const t = shT(x, z); return t <= 1 ? -5 * t : 0; }
+      return inLow(x, z) ? -5 : 0;
+    };
+    const ground = (x, z) => {
+      if (open(x, z) && !stal(x, z)) return floor(x, z) + 0.12 * N.fbm(x / 5, z / 5, 2);
+      if (stal(x, z)) return -5 + 1.6 + hash2(Math.floor(x / 2.2), Math.floor(z / 2.2)) * 1.6;
+      return Math.max(0, floor(x, z)) + 2.3 + 0.6 * N.fbm(x / 3, z / 3, 2);
+    };
+    const plan = {
+      id: 'b', loc: 'caves', seed: 79, mapVer: 1, gateW: 2.4,
+      X0: -60, X1: 52, Z0: -94, Z1: 23,
+      outline: [[-4, 19], [-24, 19], [-50, 4], [-58, -40], [-46, -90], [0, -92], [30, -80], [48, -50], [48, -4], [30, 14], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => !open(x, z) || stal(x, z) || (inShaft(x, z) && shT(x, z) > 1 && shT(x, z) < 1.08),
+      lakes: [{ id: 'pond', lobes: [{ x: -4, z: -64, rx: 4, rz: 3, a: 0.4 }], level: -5.4, look: 'glow' }, { id: 'lake', lobes: [{ x: -33, z: -82, rx: 6.5, rz: 4.5, a: 0.3 }], level: -5.45 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [0, 6], [8, 0], [29, 0], [30, -20], [14, -14], [12, -28], [13, -16], [-8, -1], [-26, -4], [-30, -18], [-24, -6], [0, 6], [0, 18]], closed: true, w: 1.8, kind: 'cave', flatten: false, edge: false },
+        { id: 'crawl', pts: [[-31, -20], [-37, -26], [-43, -30]], hs: [0, 0, 0], w: 1.3, kind: 'cave', walls: 1.4, cut: 2, edge: false },
+      ],
+      decks: [{ kind: 'jetty', rect: WR(-30.5, -80.8, -28.8, -77.5), h: -5.1 }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[0, 0, 'junction'], [SH.x, SH.z - 5, 'shaft'], [2, -60, 'grotto'], [-30, -76, 'lake'], [-46, -32, 'geode'], [20, -46, 'low corr']];
+    Object.assign(plan, { SH, JUNC, GROT, LAKEC, GEODE, open, stal });
+    return plan;
+  })();
+
+  // ---------- Crystal Caves: the look and the things in it ----------
+  const CAVE_GLOW = new THREE.MeshLambertMaterial({ color: '#7fe3ff', emissive: '#27c6f0', emissiveIntensity: 0.9 });
+  const CAVES_THEME = {
+    grass: ['#3a3440', '#36303c', '#3e3845'], outside: '#1f1b22', outsideB: '#231f27',
+    side: '#2c2730', rock: '#4a4350', stair: '#5a5160', stairSide: '#4a4350', face: ['#4a4350', '#433c48'], earth: '#332d37', deepSide: '#2a252e', lift: 0.02,
+    kinds: { gravelEdge: ['#3e3845', '#3a3440', '#423c48'], dirtEdge: ['#3e3845', '#3a3440', '#423c48'], cave: ['#4a4350', '#453e4b', '#4f4855'], boards: ['#6d5440', '#634c3a', '#755b46'] },
+    crag: (x, z, hh, j) => (j < 0.3 ? '#5a5160' : j < 0.65 ? '#544b5a' : j < 0.9 ? '#61586a' : '#6d6373'),
+    cragSide: (x, z) => (hash2(x, z) < 0.5 ? '#3d3643' : '#37303d'),
+    edge: 'rock', edgeCols: ['#4a4350', '#433c48', '#524a58'], edgeOpts: { h: 2.2, v: 1.2 },
+    water: { deep: '#1d4f6e', mid: '#245a7a', shallow: '#2f6b8a', creek: '#2f6b8a', bed: '#1c1a20', bed2: '#16141a' },
+    waterLooks: { glow: { mat: CAVE_GLOW, cols: ['#bff3ff', '#a7ecff', '#93e4ff'] } },
+    shoreRocks: false, homeSign: '🏠 Home',
+    gate: (K) => { for (const sx of [-1, 1]) { const x = sx * 2.4, y = K.gy(x, 18.6); K.sb(x, y + 1.3, 19.4, 0.5, 2.6, 0.5, '#6d4c33'); K.solid(x - 0.3, 19.1, x + 0.3, 19.7); } K.sb(0, K.gy(0, 18.6) + 2.7, 19.4, 5.6, 0.4, 0.5, '#5d4029'); const sp = textSprite('🏠 Home', 0.6); sp.position.set(0, K.gy(0, 18) + 3.4, 19.6); K.root.add(sp); },
+    tuftLooks: { pebbles: { n: 1, p: 0.12, h: [0.06, 0.06], w: 0.16, cols: ['#5f5866', '#6b6372', '#544d5a'] } },
+  };
+  function caveTorch(K, x, z, y) { const yy = y !== undefined ? y : K.gy(x, z); K.sb(x, yy + 0.6, z, 0.1, 1.2, 0.1, '#5d4037'); K.box(0.18, 0.2, 0.18, M.fire, x, yy + 1.3, z); K.box(0.1, 0.14, 0.1, M.fire2, x, yy + 1.46, z); K.round(x, z, 0.14); }
+  // a hidden crystal that a Speak echo lights up (game.js)
+  function caveCrystal(K, q, x, z, k) {
+    const m = new THREE.MeshLambertMaterial({ color: k % 3 === 2 ? '#f8bbd0' : '#b39ddb', emissive: k % 3 === 2 ? '#ff4081' : '#7c4dff', emissiveIntensity: 0.04 });
+    const s = wSpot(K, x, z, 'crystal', (g) => { box(g, 0.16, 0.6, 0.16, m, 0, 0.3, 0); box(g, 0.12, 0.42, 0.12, m, 0.14, 0.21, 0.06); box(g, 0.1, 0.32, 0.1, m, -0.12, 0.16, -0.05); box(g, 0.4, 0.08, 0.4, '#4a4350', 0, 0.04, 0); }, 0.3);
+    s.active = false; s.sparkle.visible = false;
+    q.crystals.push({ spot: s, mat: m, lit: 0 });
+  }
+  function caveBats(K, q, list) {
+    for (const [cx, cz, n, h] of list) for (let k = 0; k < n; k++) {
+      const b = buildCritter('bat'), c = new V3(cx, 0, cz);
+      b.position.set(cx, h, cz); K.root.add(b);
+      q.bats.push({ g: b, c, rad: 1.5 + K.r() * 3, sp: 0.6 + K.r() * 0.8, ph: K.r() * 6, h: h + K.r() * 0.8, scatter: 0 });
+    }
+  }
+  function caveSlime(K, q, list) { for (const [x, z] of list) { const y = K.gy(x, z); K.box(1.4, 0.03, 1.0, M.slime, x, y + 0.03, z); q.slime.push({ x, z, r: 0.8 }); } }
+  function caveGlowCap(K, x, z, s = 1, y) {
+    const yy = y !== undefined ? y : K.gy(x, z), cap = new THREE.MeshLambertMaterial({ color: '#80deea', emissive: '#26c6da', emissiveIntensity: 0.6 });
+    K.sb(x, yy + 0.25 * s, z, 0.16 * s, 0.5 * s, 0.16 * s, '#e0f7fa'); K.box(0.6 * s, 0.18 * s, 0.6 * s, cap, x, yy + 0.55 * s, z); K.round(x, z, 0.3 * s);
+  }
+  function mineCart(K, x, z, rot) {
+    const y = K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot;
+    box(g, 1.0, 0.6, 1.4, '#6d4c41', 0, 0.55, 0); box(g, 0.9, 0.1, 1.3, '#4e342e', 0, 0.85, 0); for (const sx of [-0.45, 0.45]) for (const sz of [-0.45, 0.45]) box(g, 0.1, 0.3, 0.3, '#424242', sx, 0.15, sz);
+    for (let k = 0; k < 4; k++) box(g, 0.24, 0.2, 0.24, ['#9e9e9e', '#8a7f72', '#b39ddb'][k % 3], -0.2 + (k % 2) * 0.4, 0.95, -0.3 + Math.floor(k / 2) * 0.5);
+    K.round(x, z, 0.75);
+  }
+  function cartTrack(K, pts) {
+    for (let k = 0; k < pts.length - 1; k++) {
+      const [ax, az] = pts[k], [bx, bz] = pts[k + 1], L = Math.hypot(bx - ax, bz - az), n = Math.ceil(L / 0.7), rot = Math.atan2(bx - ax, bz - az);
+      for (let s = 0; s < n; s++) { const t = (s + 0.5) / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = K.gy(x, z); const g = box(K.root, 1.3, 0.05, 0.12, '#795548', x, y + 0.03, z); g.rotation.y = rot; }
+      for (const o of [-0.45, 0.45]) { const nx = Math.cos(rot) * o, nz = -Math.sin(rot) * o, mx = (ax + bx) / 2 + nx, mz = (az + bz) / 2 + nz, g = box(K.root, 0.08, 0.04, L, '#9e9e9e', mx, K.gy(mx, mz) + 0.07, mz); g.rotation.y = rot; }
+    }
+  }
+  function timberFrame(K, x, z, rot, w = 4) {
+    const y = K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot;
+    for (const s of [-w / 2, w / 2]) box(g, 0.3, 2.4, 0.3, '#6d4c33', s, 1.2, 0);
+    box(g, w + 0.6, 0.3, 0.36, '#5d4029', 0, 2.45, 0);
+    const c = Math.cos(rot), sn = Math.sin(rot);
+    for (const s of [-w / 2, w / 2]) K.round(x + s * c, z - s * sn, 0.2);
+  }
+  function cavesCommon() { return { crystals: [], bats: [], slime: [] }; }
+  function cavesDressA(K, P) {
+    const q = cavesCommon(), L = K.L, { CH, HALL, MINE, CRYS, GEODE, LAKEC } = P;
+    // the Great Hall: the miner, a spring, torches
+    const vendors = [wStall(K, 'miner', -7.5, 6, Math.PI / 2, { counter: '#6d4c41', wall: '#4e342e', awning: '#fbc02d', top: '#8d6e63', shirt: '#546e7a', hair: '#bdbdbd', goods: ['⛑️', '⛏️', '🔦'] })];
+    const water = (() => { const x = 6, z = 2, y = K.gy(x, z); K.cavePool(x, z, 1.2, y); return { pos: new V3(x, 0, z), bowl: new V3(x - 1.6, 0, z + 0.6), taken: null }; })();
+    for (const [x, z] of [[-6, 14], [6, 14], [-9, -2], [9, -2], [-2, -14], [2, -30], [-20, -4], [-34, -4], [22, -1], [34, -8], [-50, -26], [-46, -40], [42, -22]]) if (K.T.inside(x, z) && !L.crag(x, z)) caveTorch(K, x, z);
+    timberFrame(K, 0, 17.5, 0, 4.4); timberFrame(K, 0, -10, 0, 4.2); timberFrame(K, -24, -4, Math.PI / 2 + 0.3, 3.8); timberFrame(K, 24, -4, Math.PI / 2 - 0.4, 3.8);
+    // the mine galleries: cart tracks, a mine cart, crates and a pick
+    cartTrack(K, [[-32, -8], [-42, -12], [-52, -14]]);
+    mineCart(K, -46, -13, Math.PI / 2 - 0.2);
+    for (const [x, z] of [[-40, -4], [-38, -18], [-52, -6]]) if (K.T.inside(x, z) && !L.crag(x, z)) { const y = K.gy(x, z); K.sb(x, y + 0.35, z, 0.7, 0.7, 0.7, '#8d6e4c'); K.sb(x, y + 0.72, z, 0.72, 0.06, 0.72, '#5d4029'); K.round(x, z, 0.5); }
+    // the Crystal Hall: big glowing clusters
+    for (const [x, z, s, c] of [[44, -10, 1.4, '#b39ddb'], [36, -19, 1.2, '#80deea'], [46, -18, 1.0, '#f8bbd0'], [34, -10, 0.9, '#b39ddb']]) if (K.T.inside(x, z)) K.crystals(x, z, s, undefined, c);
+    // the geode: every wall glitters
+    { const gm = new THREE.MeshLambertMaterial({ color: '#e1bee7', emissive: '#ab47bc', emissiveIntensity: 0.5 }), gm2 = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#29b6f6', emissiveIntensity: 0.5 });
+      L.cells((i, j, x, z) => { if (!inPoly(GEODE, x, z) || L.crag(x, z)) return; const wall = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([a, b]) => L.crag(x + a, z + b)); if (!wall) return; for (let k = 0; k < 2; k++) { const h = 0.5 + K.r() * 1.1, c = box(K.root, 0.22, h, 0.22, (i + j + k) % 3 ? gm : gm2, x + wall[0] * 0.38 + (K.r() - 0.5) * 0.4, K.gy(x, z) + h / 2, z + wall[1] * 0.38 + (K.r() - 0.5) * 0.4); c.rotation.z = (K.r() - 0.5) * 0.6; } });
+      wSpot(K, 54.2, -35.4, 'hidden:geode', (g) => { box(g, 0.7, 0.4, 0.5, '#6d6373', 0, 0.2, 0); box(g, 0.2, 0.4, 0.2, gm2, 0.1, 0.5, 0); }, 0.4); }
+    // the chasm: posts along the ramp's edge, crystals far below, a mist of glow
+    K.along(0, 999, 0, () => {});
+    for (let k = 0; k < 22; k++) { const a = Math.PI / 2 - (k / 22) * Math.PI * 1.75, x = CH.x + Math.cos(a) * (CH.pit + 0.6), z = CH.z + Math.sin(a) * (CH.pit + 0.6); if (!K.T.inside(x, z) || L.crag(x, z) || L.water(x, z) !== null) continue; const y = K.gy(x, z); K.sb(x, y + 0.45, z, 0.12, 0.9, 0.12, '#6d4c33'); K.round(x, z, 0.1); }
+    for (let k = 0; k < 16; k++) { const a = K.r() * Math.PI * 2, r = K.r() * (CH.pit - 1.5), x = CH.x + Math.cos(a) * r, z = CH.z + Math.sin(a) * r; const h = 0.6 + K.r() * 1.6; box(K.root, 0.3, h, 0.3, CAVE_GLOW, x, -9 + h / 2, z); }
+    // the lake cavern: still water, glowing mushrooms
+    for (const [x, z, s] of [[-20, -80, 1], [-22, -72, 0.7], [-34, -74, 1.2], [-36, -80, 0.8], [-18, -76, 0.9]]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) caveGlowCap(K, x, z, s);
+    caveTorch(K, -16, -73); caveTorch(K, -28, -70);
+    wSpot(K, -24.5, -79.5, 'hidden:lake', 'boulder', 0.4);
+    // crystals to light up, bats, slime
+    [[-9, 10], [9, 8], [-14, -6], [16, -6], [-2, -26], [-48, -18], [-40, -8], [42, -6], [32, -15], [-30, -3], [2, -38], [-22, -78]].forEach(([x, z], k) => { if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) caveCrystal(K, q, x, z, k); });
+    caveBats(K, q, [[0, 2, 4, 2.4], [-44, -12, 2, 2.4], [CH.x, CH.z, 3, 1.6]]);
+    caveSlime(K, q, [[-4, -18], [14, -2], [-30, -6], [38, -8]]);
+    for (const [x, z, look] of [[-4, 10, 'boulder'], [4, -4, 'boulder'], [-36, -14, 'signpost'], [40, -20, 'boulder'], [-50, -32, 'boulder'], [-28, -82, 'boulder']]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) wSpot(K, x, z, 'sniff', look, 0.42);
+    // stalagmites on the rock
+    L.cells((i, j, x, z) => { if (!L.crag(x, z) || hash2(x * 3, z) > 0.05) return; const y = K.gy(x, z), h = 0.4 + K.r() * 0.9; K.sb(x, y + h / 2, z, 0.3, h, 0.3, '#6d6373'); });
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#08070b', hemi: 0.34, sun: 0.08, fog: [24, 52], noWeather: true, dark: true } } };
+  }
+  CAVES_A.theme = CAVES_THEME;
+  CAVES_A.dress = (K) => cavesDressA(K, CAVES_A);
+  CAVES_A.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'pebbles');
+  CAVES_A.loopPath = 0;
+  CAVES_A.range = { idle: 0, perUnit: 0 };
+  CAVES_A.spawn = [0, 16];
+  CAVES_A.secrets = [
+    { id: 'lake', name: 'The underground lake', rects: [WR(-38, -90, -14, -68)], hint: 'Follow the ramp all the way down the Great Chasm, round the glowing river. It doesn’t end where you think.' },
+    { id: 'geode', name: 'The geode', rects: [WR(50, -41, 60, -31)], hint: 'The Crystal Hall’s north wall has a crack in it, so narrow most people walk past. Bats come out of it with glitter on their wings.' },
+  ];
+  CAVES_A.meet = [['the Great Hall', 0, 8], ['the old mine', -40, -10], ['the Crystal Hall', 38, -12], ['the edge of the chasm', 0, -38]];
+  CAVES_A.lookout = WR(-5, -44, 5, -38);
+  CAVES_A.trickSpots = [];
+  // a giant glowing mushroom (stem and a wide cap you can't climb)
+  function giantShroom(K, x, z, s, col) {
+    const y = K.gy(x, z), cap = new THREE.MeshLambertMaterial({ color: col, emissive: col, emissiveIntensity: 0.55 });
+    K.sb(x, y + 1.6 * s, z, 0.7 * s, 3.2 * s, 0.7 * s, '#efe6d8');
+    K.box(3.2 * s, 0.5 * s, 3.2 * s, cap, x, y + 3.35 * s, z); K.box(2.2 * s, 0.4 * s, 2.2 * s, cap, x, y + 3.75 * s, z);
+    for (const [dx, dz] of [[0.8, 0.5], [-0.6, 0.9], [0.3, -1.0]]) K.sb(x + dx * s, y + 3.62 * s, z + dz * s, 0.3 * s, 0.06, 0.3 * s, '#ffffff');
+    K.round(x, z, 0.5 * s);
+  }
+  function cavesDressB(K, P) {
+    const q = cavesCommon(), L = K.L, { SH, GROT, LAKEC, GEODE } = P;
+    const vendors = [wStall(K, 'miner', -6.5, 4, Math.PI / 2, { counter: '#6d4c41', wall: '#4e342e', awning: '#fbc02d', top: '#8d6e63', shirt: '#546e7a', hair: '#bdbdbd', goods: ['⛑️', '⛏️', '🔦'] })];
+    const water = (() => { const x = 5, z = -3, y = K.gy(x, z); K.cavePool(x, z, 1.1, y); return { pos: new V3(x, 0, z), bowl: new V3(x - 1.5, 0, z + 0.6), taken: null }; })();
+    // the adit and the tunnels: timber frames, tracks, torches
+    for (let z = 16; z > 6; z -= 3.4) timberFrame(K, 0, z, 0, 3.6);
+    for (const [x, z, r] of [[14, 0, Math.PI / 2], [22, 0, Math.PI / 2], [30.5, -8, 0], [31, -18, 0], [22, -13, Math.PI / 2 + 0.2], [-14, -1.5, Math.PI / 2 + 0.2], [-27, -10, 0.2]]) timberFrame(K, x, z, r, 3.4);
+    cartTrack(K, [[8, 0], [29, 0], [30.6, -14], [30.6, -24]]);
+    mineCart(K, 30.6, -20, 0);
+    for (const [x, z] of [[-6, -7], [6, 7], [18, 2], [30, -10], [-20, -1], [-30, -14], [12, -24], [14, -46], [-6, -52], [8, -68], [-14, -68], [-24, -72]]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) caveTorch(K, x, z);
+    // the lift shaft: a headframe over the pillar, posts down the stairs
+    { const y = K.gy(SH.x, SH.z); for (const [dx, dz] of [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]]) K.sb(SH.x + dx, y + 2.5, SH.z + dz, 0.3, 5, 0.3, '#6d4c33'); K.sb(SH.x, y + 5.1, SH.z, 3.8, 0.3, 3.8, '#5d4029'); K.sb(SH.x, y + 5.6, SH.z, 1.2, 1.2, 0.3, '#424242'); K.sb(SH.x, y + 3.2, SH.z, 0.06, 3.6, 0.06, '#9e9e9e'); K.sb(SH.x, y + 1.3, SH.z, 1.6, 0.2, 1.6, '#795548'); }
+    for (let k = 0; k < 18; k++) { const a = -Math.PI / 2 + 0.3 + (k / 18) * Math.PI * 1.75, x = SH.x + Math.cos(a) * (SH.core + 0.5), z = SH.z + Math.sin(a) * (SH.core + 0.5); if (!K.T.inside(x, z) || L.crag(x, z)) continue; K.sb(x, K.gy(x, z) + 0.45, z, 0.1, 0.9, 0.1, '#6d4c33'); K.round(x, z, 0.1); }
+    // the Mushroom Grotto
+    for (const [x, z, s, c] of [[-6, -54, 1.5, '#80deea'], [6, -48, 1.1, '#ce93d8'], [-10, -62, 1.2, '#a5d6a7'], [2, -70, 1.4, '#ffcc80'], [-2, -50, 0.9, '#f48fb1'], [9, -64, 1.0, '#80deea'], [-12, -50, 0.8, '#ce93d8']]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) giantShroom(K, x, z, s, c);
+    for (let k = 0; k < 30; k++) { const x = -12 + K.r() * 24, z = -72 + K.r() * 26; if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null && !K.near(x, z, 1.2)) caveGlowCap(K, x, z, 0.35 + K.r() * 0.4); }
+    { const g = pivot(K.root); g.userData.noBake = true; const sp = []; for (let k = 0; k < 40; k++) sp.push({ m: box(g, 0.08, 0.08, 0.08, M.firefly, 0, 0, 0), x: -12 + K.r() * 24, z: -72 + K.r() * 24, o: K.r() * 6 }); K.anims.push((t) => sp.forEach((p) => { p.m.position.set(p.x + Math.sin(t * 0.3 + p.o) * 1.2, -3.6 + Math.sin(t * 0.5 + p.o * 2) * 1.2, p.z + Math.cos(t * 0.25 + p.o) * 1.2); })); }
+    // the lake: an old boat at a little jetty
+    { const b = pivot(K.root, -31.6, -5.45, -81); b.userData.noBake = true; box(b, 1.1, 0.35, 2.6, '#6d4c33', 0, 0.1, 0); box(b, 0.9, 0.06, 2.3, '#8d6e4c', 0, 0.22, 0); box(b, 0.1, 0.06, 1.6, '#5d4029', 0.6, 0.3, 0.3).rotation.y = 0.3; }
+    for (const [x, z, s] of [[-24, -72, 1], [-36, -72, 0.8], [-24, -84, 0.9]]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) caveGlowCap(K, x, z, s);
+    wSpot(K, -25.5, -78.5, 'hidden:lake', 'boulder', 0.4);
+    // the geode
+    { const gm = new THREE.MeshLambertMaterial({ color: '#e1bee7', emissive: '#ab47bc', emissiveIntensity: 0.5 }), gm2 = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#29b6f6', emissiveIntensity: 0.5 });
+      L.cells((i, j, x, z) => { if (!inPoly(GEODE, x, z) || L.crag(x, z)) return; const wall = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([a, b]) => L.crag(x + a, z + b)); if (!wall) return; for (let k = 0; k < 2; k++) { const h = 0.5 + K.r() * 1.1, c = box(K.root, 0.22, h, 0.22, (i + j + k) % 3 ? gm : gm2, x + wall[0] * 0.38 + (K.r() - 0.5) * 0.4, K.gy(x, z) + h / 2, z + wall[1] * 0.38 + (K.r() - 0.5) * 0.4); c.rotation.z = (K.r() - 0.5) * 0.6; } });
+      wSpot(K, -46.4, -31.4, 'hidden:geode', (g) => { box(g, 0.7, 0.4, 0.5, '#6d6373', 0, 0.2, 0); box(g, 0.2, 0.4, 0.2, gm2, 0.1, 0.5, 0); }, 0.4); }
+    [[-5, 8], [7, 4], [20, -2], [31, -4], [16, -18], [12, -26], [-20, -5], [-30, -16], [22, -44], [-8, -58], [6, -56], [-28, -74]].forEach(([x, z], k) => { if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) caveCrystal(K, q, x, z, k); });
+    caveBats(K, q, [[0, 0, 3, 2.3], [2, -60, 4, -2.4], [30, -6, 1, 2.3]]);
+    caveSlime(K, q, [[-3, -4], [24, 1], [-24, -4], [-4, -66]]);
+    for (const [x, z, look] of [[3, 6, 'boulder'], [26, -1, 'signpost'], [-28, -8, 'boulder'], [12, -60, 'boulder'], [-10, -70, 'boulder'], [-36, -76, 'boulder']]) if (K.T.inside(x, z) && !L.crag(x, z) && L.water(x, z) === null) wSpot(K, x, z, 'sniff', look, 0.42);
+    L.cells((i, j, x, z) => { if (!L.crag(x, z) || P.stal(x, z) || hash2(x * 3, z) > 0.05) return; const y = K.gy(x, z), h = 0.4 + K.r() * 0.9; K.sb(x, y + h / 2, z, 0.3, h, 0.3, '#6d6373'); });
+    void GROT; void LAKEC;
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#08070b', hemi: 0.34, sun: 0.08, fog: [24, 52], noWeather: true, dark: true } } };
+  }
+  CAVES_B.theme = CAVES_THEME;
+  CAVES_B.dress = (K) => cavesDressB(K, CAVES_B);
+  CAVES_B.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'pebbles');
+  CAVES_B.loopPath = 0;
+  CAVES_B.range = { idle: 0, perUnit: 0 };
+  CAVES_B.spawn = [0, 16];
+  CAVES_B.secrets = [
+    { id: 'lake', name: 'The underground lake', rects: [WR(-42, -90, -20, -68)], hint: 'Down the lift shaft and through the Mushroom Grotto, a narrow way goes on to water that never sees the sun.' },
+    { id: 'geode', name: 'The geode', rects: [WR(-52, -38, -40, -26)], hint: 'At the end of the west tunnel the rock comes down so low you’d have to crawl. Something glitters behind it.' },
+  ];
+  CAVES_B.meet = [['the miners’ junction', 0, 4], ['the lift shaft', 32, -26], ['the Mushroom Grotto', -2, -58], ['the cart tracks', 20, 2]];
+  CAVES_B.lookout = WR(26, -30, 38, -24);
+  CAVES_B.trickSpots = [];
+
+  // ---------- Snowy Village, plan A: "Village in the Pass" ----------
+  // A village of chalets round a square with the big tree, a frozen lake beside it (and an igloo out on the ice).
+  // East rises Sled Hill: hike up its zig-zag path, then ride the long run that winds all the way down to the village.
+  // North, the observatory on its hill, the rocket on its pad. In the cliffs to the north-west, a snow cave.
+  const SNOWY_A = (() => {
+    const N = pkNoise(83);
+    const HILL = wCone(36, -42, 27, 9.6, 0.6);
+    const SW = wSwitchbacks(HILL, 1.0, [3.3, 3.1, 2.3], Math.PI + 0.75, Math.PI - 0.55, 2.5);
+    const TOP = [HILL.cx, HILL.cz];
+    const RUN = [[TOP[0] + 0.5, TOP[1] + 3.2], [43, -34], [48, -25], [45, -15], [37, -9], [27, -6], [20, -5]];
+    const RUNH = wStretch(RUN, [[0, 9.4], [6, 0.9]]);
+    const OBS = pkBlob(-4, -92, 12, 0.15, 3, 26, 1.2, 0.9), OBSC = wCone(-4, -92, 27, 6.4, 0);
+    const CLIFF = [[-64, -50], [-44, -56], [-40, -78], [-46, -104], [-64, -110]];
+    const ground = (x, z) => {
+      let h = 0.6 + 0.5 * N.fbm(x / 20, z / 20, 2);
+      h += 4 * clamp((-z - 96) / 14, 0, 1);
+      const hc = HILL.h(...N.warp(x, z, 0.25));
+      h = Math.max(h, hc + (hc > 0 ? 0.4 * N.fbm(x / 6, z / 6, 2) : 0));
+      h = Math.max(h, OBSC.h(x, z));
+      if (inPoly(CLIFF, x, z)) h = Math.max(h, 4.2 + 3.5 * clamp((-z - 62) / 18, 0, 1) + 1.2 * N.fbm(x / 5, z / 5, 2));
+      return h;
+    };
+    const plan = {
+      id: 'a', loc: 'snowy', seed: 89, mapVer: 1, gateW: 3,
+      X0: -66, X1: 68, Z0: -122, Z1: 23,
+      outline: [[-4, 19], [-28, 19], [-52, 6], [-64, -30], [-64, -112], [-30, -120], [20, -118], [50, -100], [64, -66], [66, -20], [54, 6], [28, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => (HILL.h(...N.warp(x, z, 0.25)) > 1.6 && Math.hypot(x - TOP[0], z - TOP[1]) > 3.6) || inPoly(CLIFF, x, z),
+      paths: [
+        { id: 'loop', pts: [[0, 18], [2, 4], [0, -10], [-14, -16], [-20, -30], [-14, -46], [-6, -64], [4, -46], [12, -24], [14, -8], [6, 6], [0, 18]], closed: true, w: 2.2, kind: 'snow' },
+        { id: 'hike', pts: [[12, -24]].concat(SW.pts), hs: [0.9].concat(SW.hs), w: 2.0, kind: 'snow' },
+        { id: 'run', pts: RUN, hs: RUNH, w: 2.8, kind: 'snowrun' },
+        { id: 'obs', pts: [[-6, -64], [-9, -78], [-4, -88.5]], w: 2.0, kind: 'snow' },
+        { id: 'lake', pts: [[-20, -30], [-28, -32], [-33, -32.5]], w: 1.6, kind: 'snow', edge: false },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }, { c: [TOP[0], TOP[1], 3.8], h: 9.6, soft: 0 }, { c: [-30, -32, 11], h: 0.35, soft: 2, ice: true }, { c: [0, -10, 7.5], h: 0.7, soft: 3 }, { c: [-4, -92, 4.5], h: 6.4, soft: 0 }],
+      tunnels: [{ id: 'snowcave', pts: [[-44, -51.5], [-46, -55], [-48, -58]], w: 2.6, floors: [0.5, 0.5, 0.5], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: -48.5, z: -60, r: 2.4, floor: 0.5, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[TOP[0], TOP[1], 'top'], [RUN[6][0], RUN[6][1], 'run end'], [-4, -92, 'obs'], [-48.5, -60, 'snowcave'], [-34, -34, 'igloo'], [0, -10, 'square']];
+    Object.assign(plan, { HILL, TOP, RUN, OBS, CLIFF });
+    return plan;
+  })();
+  // ---------- Snowy Village, plan B: "Hillside Village" ----------
+  // The village climbs a south-facing hillside in terraces, joined by zig-zag lanes. Beside it the open slope makes
+  // a long sled run, down to the frozen river at the bottom (you can skate on it). West, a frozen waterfall with an
+  // ice cave behind it; east, snowy woods with an igloo hidden among the trees. On top, the observatory and the rocket.
+  const SNOWY_B = (() => {
+    const N = pkNoise(97);
+    const TERR = [[-6, 0], [-19, 2.5], [-32, 5], [-45, 7.5]];
+    const terr = (z) => { let h = 0; for (const [zz, hh] of TERR) if (z < zz) h = hh + 2.5; return z < -46 ? 10 : Math.min(h, 10) - (z < -6 ? 2.5 : 0); };
+    const ground = (x, z) => {
+      const nn = 0.3 * N.fbm(x / 9, z / 9, 2);
+      if (z > 2.5 && z < 8) return -0.15;                                                      // the frozen river
+      if (z >= 8) return 0.3 + nn * 0.5;
+      let h;
+      if (x > 25) h = clamp((-z - 1) / 47, 0, 1) * 10 + nn;                                     // the open slope (the sled run)
+      else if (x < -34) h = 2 + clamp((-34 - x) * 1.2, 0, 8) + nn * 2;                          // the west cliffs
+      else h = (z < -46 ? 10 : z < -45 ? 10 : z < -32 ? 7.5 : z < -19 ? 5 : z < -6 ? 2.5 : 0) + nn * 0.4;
+      if (x > 44 && z > -40 && z < -10) h = Math.max(h, 4 + nn);                              // the east woods' bench
+      if (z < -46) h = Math.max(h, 10 + nn);
+      return h;
+    };
+    void terr;
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    const LANE = [[0, -3], [16, -8], [-14, -14], [16, -22], [-14, -28], [16, -36], [-10, -42], [0, -50]];
+    const LANEH = wStretch(LANE, [[0, 0.1], [1, 0.6], [2, 2.5], [3, 3.6], [4, 5], [5, 6.4], [6, 7.6], [7, 10]]);
+    const RUN = [[33, -48], [41, -40], [31, -30], [39, -20], [31, -10], [27, -2]];
+    const RUNH = RUN.map(([x, z]) => +ground(x, z).toFixed(2));
+    const plan = {
+      id: 'b', loc: 'snowy', seed: 101, mapVer: 1, gateW: 3,
+      X0: -64, X1: 64, Z0: -92, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-56, 10], [-62, -30], [-56, -80], [-20, -90], [24, -90], [56, -72], [62, -30], [58, 6], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => slope(x, z) > 0.62,
+      paths: [
+        { id: 'loop', pts: [[0, 18], [0, 10], [0, 4], [-12, 1], [-30, 1], [-30, 6], [-12, 11], [12, 11], [30, 6], [30, 1], [12, 1], [0, 4], [0, 10], [0, 18]], closed: true, w: 2.0, kind: 'snow', flatten: false },
+        { id: 'lane', pts: LANE, hs: LANEH, w: 2.0, kind: 'snow' },
+        { id: 'run', pts: RUN, hs: RUNH, w: 2.8, kind: 'snowrun' },
+        { id: 'top', pts: [[0, -50], [14, -56], [33, -48]], w: 2.0, kind: 'snow' },
+        { id: 'woods', pts: [[30, -12], [40, -20], [46, -24], [52, -28]], hs: [ground(30, -12), ground(40, -20), 4.2, 4.2], w: 1.4, kind: 'snow', edge: false },
+        { id: 'falls', pts: [[-30, 1], [-34, -6], [-34.5, -12]], w: 1.6, kind: 'snow' },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.3, soft: 0 }, { c: [0, -60, 6], h: 10.2, soft: 2 }, { rect: WR(-34, 2.5, 34, 8), h: -0.15, soft: 0 }],
+      tunnels: [{ id: 'snowcave', pts: [[-34.5, -12.5], [-38, -15], [-41, -17]], w: 2.6, floors: [ground(-34.5, -12.5), ground(-34.5, -12.5), ground(-34.5, -12.5)], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: -42, z: -18.5, r: 2.4, floor: ground(-34.5, -12.5), wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[0, -60, 'top'], [33, -48, 'run start'], [27, -2, 'run end'], [-42, -18.5, 'cave'], [52, -28, 'igloo'], [0, -24, 'village']];
+    Object.assign(plan, { RUN, LANE });
+    return plan;
+  })();
+
+  // ---------- Snowy Village: the look and the things in it ----------
+  const SNOWY_THEME = {
+    grass: ['#e8eff6', '#eef4fa', '#e2eaf2'], outside: '#dfe7ef', outsideB: '#d8e1ea',
+    side: '#c3cfdb', rock: '#8a96a3', stair: '#b5c3d1', stairSide: '#a3b2c1', face: ['#8f9aa6', '#85909c'], earth: '#a9b6c3', lift: 0.01,
+    kinds: { gravelEdge: ['#dde6ee', '#d6e0e9', '#e2eaf1'], dirtEdge: ['#dde6ee', '#d6e0e9', '#e2eaf1'], snow: ['#cfd9e3', '#c7d2dd', '#d5dfe8'], snowrun: ['#f4f8fc', '#eef4fa', '#f8fbfe'], gravel: ['#c0c8d0', '#b8c0c8', '#c8d0d8'] },
+    crag: (x, z, hh, j) => (j < 0.7 ? (j < 0.35 ? '#f2f6fa' : '#e6edf4') : j < 0.85 ? '#9aa4ae' : '#8a949e'),
+    cragSide: (x, z, hh) => (hash2(x, z) < 0.55 ? '#dbe4ed' : hash2(x, z) < 0.8 ? '#9aa4ae' : '#8a949e'),
+    edge: 'snow', edgeOpts: {},
+    gatePost: '#6d4c41', gateTop: '#5d4037',
+    tuftLooks: { snowy: { n: 1, p: 0.15, h: [0.06, 0.06], w: 0.3, cols: ['#ffffff', '#f4f8fc'] }, twigs: { n: 1, p: 0.12, h: [0.14, 0.1], w: 0.06, cols: ['#8d7c6c', '#a39280'] } },
+    beyond: (K, FAR, outside) => { wRanges(K, FAR, { h: 55, hv: 45, snowAt: 0.3, lowA: '#dfe7ef', lowB: '#e8eff6', d0: 180, d1: 280 }); wWoods(K, FAR, outside, { n: 500, cols: ['#2a5f34', '#e8eff6', '#2f6a3a', '#f2f6fa'] }); },
+  };
+  function snowman(K, x, z, s = 1) { const y = K.gy(x, z); K.sb(x, y + 0.35 * s, z, 0.8 * s, 0.7 * s, 0.8 * s, '#ffffff'); K.sb(x, y + 0.95 * s, z, 0.6 * s, 0.55 * s, 0.6 * s, '#ffffff'); K.sb(x, y + 1.42 * s, z, 0.42 * s, 0.42 * s, 0.42 * s, '#ffffff'); K.sb(x, y + 1.42 * s, z + 0.3 * s, 0.08, 0.08, 0.25, '#ff9800'); K.sb(x, y + 1.2 * s, z, 0.46 * s, 0.06, 0.46 * s, '#e53935'); K.round(x, z, 0.5 * s); }
+  function snowLamp(K, x, z) { const y = K.gy(x, z); K.sb(x, y + 1.1, z, 0.14, 2.2, 0.14, '#37474f'); K.box(0.3, 0.3, 0.3, M.lamp, x, y + 2.3, z); K.round(x, z, 0.15); }
+  // the big tree with its lights and presents (lights and presents only in December: game.js)
+  function snowyTree(K, q, x, z) {
+    const y = K.gy(x, z);
+    K.sb(x, y + 0.7, z, 0.5, 1.4, 0.5, '#6d4c33');
+    [[3.0, 1.0, 1.6], [2.3, 0.9, 2.5], [1.6, 0.8, 3.3], [0.9, 0.7, 4.0]].forEach(([w, h, yy]) => { K.sb(x, y + yy, z, w, h, w, '#2e6b3a'); K.sb(x, y + yy + h / 2, z, w * 0.9, 0.1, w * 0.9, '#f5f9ff'); });
+    K.round(x, z, 1.4);
+    const fest = pivot(K.root, x, y, z); fest.userData.noBake = true;
+    for (let k = 0; k < 18; k++) { const a = k * 2.4, yy = 1.2 + (k / 18) * 3, rad = 1.5 * (1 - k / 22); box(fest, 0.12, 0.12, 0.12, M.bulbs[k % 5], Math.sin(a) * rad, yy, Math.cos(a) * rad); }
+    box(fest, 0.3, 0.3, 0.1, M.gold, 0, 4.7, 0);
+    [[-1.2, 1.4, '#e53935'], [1.3, 1.2, '#1e88e5'], [0.3, 1.6, '#43a047']].forEach(([dx, dz, c]) => { box(fest, 0.4, 0.35, 0.4, c, dx, 0.18, dz); box(fest, 0.42, 0.06, 0.08, '#ffd54f', dx, 0.3, dz); });
+    fest.visible = false; q.festive = fest;
+    return fest;
+  }
+  function snowyRocket(K, q, x, z) {
+    const y = K.gy(x, z), rk = pivot(K.root, x, y, z); rk.userData.noBake = true;
+    box(rk, 2.4, 0.2, 2.4, '#9e9e9e', 0, 0.1, 0); box(rk, 0.9, 2.6, 0.9, '#fafafa', 0, 1.6, 0); box(rk, 0.7, 0.6, 0.7, '#e53935', 0, 3.2, 0); box(rk, 0.4, 0.4, 0.4, '#e53935', 0, 3.7, 0); box(rk, 0.45, 0.45, 0.06, M.window, 0, 2.2, 0.46);
+    for (const [a, b] of [[0.55, 0], [-0.55, 0], [0, 0.55], [0, -0.55]]) box(rk, Math.abs(a) ? 0.25 : 0.1, 0.8, Math.abs(b) ? 0.25 : 0.1, '#e53935', a, 0.6, b);
+    for (const sx of [-1.1, 1.1]) box(rk, 0.16, 3.6, 0.16, '#78909c', sx, 1.8, -0.9);
+    const sign = textSprite('🚀', 0.5); sign.position.set(0, 4.5, 0); rk.add(sign);
+    K.round(x, z, 1.2);
+    q.rocket = { pos: new V3(x, y, z), group: rk, sign };
+  }
+  function observatory(K, x, z) {
+    const y = K.gy(x, z);
+    K.sb(x, y + 1.1, z, 3.4, 2.2, 3.4, '#eceff1');
+    [[3.0, 0.5], [2.5, 0.5], [1.8, 0.45], [1.0, 0.4]].forEach(([w, h], k) => K.sb(x, y + 2.45 + k * 0.48, z, w, h, w, '#cfd8dc'));
+    K.sb(x + 0.6, y + 3.3, z + 0.6, 0.5, 0.5, 1.8, '#455a64');
+    K.sb(x, y + 0.7, z + 1.72, 0.8, 1.4, 0.06, '#5d4037');
+    K.solid(x - 1.8, z - 1.8, x + 1.8, z + 1.8);
+  }
+  // the igloo out on the ice: you can walk in (its dome fades), there's a little lamp and a rug inside
+  function snowyIgloo(K, cx, cz) {
+    const y = K.gy(cx, cz), ig = pivot(K.root, cx, y, cz);
+    for (let k = 0; k < 4; k++) {
+      const w = 3.4 - k * 0.7, hh = 0.55, yy = k * hh;
+      if (k < 2) { for (const [x0, x1, z0, z1] of [[-w / 2, w / 2, -w / 2, -w / 2 + 0.5], [-w / 2, w / 2, w / 2 - 0.5, w / 2], [-w / 2, -w / 2 + 0.5, -w / 2 + 0.5, w / 2 - 0.5], [w / 2 - 0.5, w / 2, -w / 2 + 0.5, -0.6], [w / 2 - 0.5, w / 2, 0.6, w / 2 - 0.5]]) box(ig, x1 - x0, hh, z1 - z0, k % 2 ? '#f5f9ff' : '#e8f1fa', (x0 + x1) / 2, yy + hh / 2, (z0 + z1) / 2); }
+      else box(ig, w, hh, w, k % 2 ? '#f5f9ff' : '#e8f1fa', 0, yy + hh / 2, 0);
+    }
+    box(ig, 0.9, 0.9, 0.8, '#f5f9ff', 2.1, 0.45, -1.1); box(ig, 0.9, 0.9, 0.8, '#f5f9ff', 2.1, 0.45, 1.1); box(ig, 0.9, 0.3, 3.0, '#f5f9ff', 2.1, 1.05, 0);
+    box(ig, 0.18, 0.18, 0.18, M.lamp, -0.9, 0.5, 0.9); box(ig, 0.8, 0.06, 0.6, '#c62828', -0.6, 0.03, -0.5);
+    for (const [x0, x1, z0, z1] of [[-1.7, 1.7, -1.7, -1.2], [-1.7, 1.7, 1.2, 1.7], [-1.7, -1.2, -1.2, 1.2], [1.2, 1.7, -1.2, -0.6], [1.2, 1.7, 0.6, 1.2], [1.65, 2.55, -1.5, -0.7], [1.65, 2.55, 0.7, 1.5]]) K.solid(cx + x0, cz + z0, cx + x1, cz + z1);
+    K.extraRoofs.push({ id: 'igloo', test: [WR(cx - 1.2, cz - 1.2, cx + 1.2, cz + 1.2)], mats: fadeable(ig) });
+    K.taken.push([cx, cz, 3]);
+  }
+  function snowyDressA(K, P) {
+    const q = { sled: null, rocket: null, festive: null }, L = K.L, { TOP, RUN } = P;
+    // the village: chalets round the square, the big tree, the igloo shop, lamps, snowmen
+    snowyTree(K, q, 0, -10);
+    for (const [x, z, rot, k] of [[-12, -2, Math.PI / 2, 0], [-12, -18, Math.PI / 2, 1], [12, -18, -Math.PI / 2, 2], [-4, -24, 0, 3], [6, -25, 0, 0], [-20, 6, Math.PI / 2, 2], [14, 8, -Math.PI / 2, 1], [-22, -6, Math.PI / 2, 3]]) wChalet(K, x, z, rot, { snow: true, wall: ['#a1785a', '#8d6e4c', '#b48a64', '#7b5a3e'][k], roof: '#6d4029' });
+    const vendors = [wStall(K, 'igloo', 9.5, -4, -Math.PI / 2, { counter: '#e3f2fd', wall: '#bbdefb', awning: '#1e88e5', top: '#ffffff', shirt: '#c62828', hair: '#fafafa', goods: ['🧥', '🎅', '🍵'] })];
+    const water = wTrough(K, -4.4, 12.4);
+    for (const [x, z] of [[-6, -4], [6, -4], [-6, -16], [6, -16], [-3, 6], [4, 4]]) snowLamp(K, x, z);
+    snowman(K, -8, -10); snowman(K, 18, -2, 0.9); snowman(K, -14, -36, 1.1);
+    // Sled Hill: the pad and sledge at the top of the run, a sign
+    const sledMesh = pivot(K.root, RUN[0][0], K.gy(RUN[0][0], RUN[0][1]), RUN[0][1]); sledMesh.userData.noBake = true;
+    box(sledMesh, 0.6, 0.08, 1.1, '#c62828', 0, 0.16, 0); for (const sx of [-0.26, 0.26]) box(sledMesh, 0.05, 0.06, 1.2, '#9e9e9e', sx, 0.06, 0.02); box(sledMesh, 0.6, 0.18, 0.06, '#c62828', 0, 0.26, -0.55);
+    q.sled = { pad: new V3(RUN[0][0], 0, RUN[0][1]), path: RUN, mesh: sledMesh, x: RUN[0][0], z0: RUN[0][1], z1: RUN[RUN.length - 1][1], top: 9, hz1: 0 };
+    { const sp = textSprite('🛷 Sledding', 0.5); sp.position.set(TOP[0], K.gy(TOP[0], TOP[1]) + 2, TOP[1] - 1); K.root.add(sp); }
+    K.bench(TOP[0] - 2, TOP[1] - 1.6, 0.2);
+    // orange flags along the run
+    K.along(2, 6, 1.9, (x, z) => { const y = K.gy(x, z); K.sb(x, y + 0.5, z, 0.08, 1.0, 0.08, '#eeeeee'); K.sb(x + 0.15, y + 0.9, z, 0.3, 0.2, 0.03, '#ff7043'); K.round(x, z, 0.1); });
+    // the observatory and the rocket on its pad
+    observatory(K, -6, -94);
+    snowyRocket(K, q, 0.5, -91);
+    // the frozen lake, and the igloo out on it
+    snowyIgloo(K, -34, -34);
+    wSpot(K, -34.6, -34.4, 'hidden:igloo', (g) => { box(g, 0.4, 0.35, 0.4, '#e53935', 0, 0.18, 0); box(g, 0.42, 0.06, 0.1, '#ffd54f', 0, 0.3, 0); box(g, 0.3, 0.25, 0.3, '#1e88e5', 0.32, 0.12, 0.1); }, 0.3);
+    // the snow cave in the cliffs
+    const icy = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#4fc3f7', emissiveIntensity: 0.3 });
+    const SC = L.tunnels.find((t) => t.id === 'snowcave');
+    if (SC) K.below(() => { for (const [i, j] of SC.cells) { const x = i + 0.5, z = j + 0.5, fl = K.gy(x, z); if (hash2(x * 2, z) < 0.25) { const h = 0.3 + K.r() * 0.6; box(K.root, 0.24, h, 0.24, icy, x + (K.r() - 0.5) * 0.6, fl + h / 2, z + (K.r() - 0.5) * 0.6); } else if (hash2(z, x * 3) < 0.2) K.sb(x, fl + 1.6, z, 0.16, 0.5, 0.16, '#d6eef8'); } wSpot(K, -48.8, -60.4, 'hidden:snowcave', (g) => { box(g, 0.7, 0.45, 0.7, '#e8f0f8', 0, 0.22, 0); box(g, 0.5, 0.25, 0.5, '#2e6b3a', 0.05, 0.55, 0); }, 0.4); });
+    // snowy pines everywhere the ground is gentle
+    wildForest(K, 150, (x, z) => !L.kind(x, z) && !(Math.abs(x) < 26 && z > -30 && z < 16) && Math.hypot(x + 30, z + 32) > 13 && Math.hypot(x + 4, z + 92) > 8, (x, z) => wPine(K, x, z, 0.9 + K.r() * 0.5, { snow: true }), 2.6);
+    for (const [x, z, look] of [[-10, 8, 'signpost'], [8, 10, 'boulder'], [-18, -24, 'signpost'], [16, -12, 'boulder'], [-10, -52, 'boulder'], [6, -60, 'signpost'], [-20, -84, 'boulder'], [24, -6, 'signpost']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, 'sniff', look, 0.42);
+    // festive lights along the chalets' eaves (December)
+    for (let k = 0; k < 10; k++) box(q.festive, 0.1, 0.1, 0.1, M.bulbs[k % 5], -12 + 0, 3.1, 0);
+    return { q, vendors, water, ponds: [], extra: { env: { snowFall: true } } };
+  }
+  SNOWY_A.theme = SNOWY_THEME;
+  SNOWY_A.dress = (K) => snowyDressA(K, SNOWY_A);
+  SNOWY_A.tint = (x, z, hh) => (Math.hypot(x + 30, z + 32) < 11 ? ['#c4e4f4', '#bfe1f2', '#cbe8f6'] : null);
+  SNOWY_A.tufts = (x, z, hh, zone, n, cr) => (cr || Math.hypot(x + 30, z + 32) < 11 ? 'none' : n > 0.6 ? 'twigs' : 'snowy');
+  SNOWY_A.loopPath = 0;
+  SNOWY_A.range = { idle: 0, perUnit: 0 };
+  SNOWY_A.spawn = [0, 16];
+  SNOWY_A.secrets = [
+    { id: 'igloo', name: 'The igloo', rects: [WR(-35.3, -35.3, -32.7, -32.7)], hint: 'Someone built an igloo right out on the frozen lake, west of the village. Nobody knows who.' },
+    { id: 'snowcave', name: 'The snow cave', rects: [WR(-52, -63, -45, -57)], under: true, hint: 'North of the frozen lake the cliffs begin. The wind blows right into a hole at their foot.' },
+  ];
+  SNOWY_A.meet = [['the big tree', 0, -6], ['the top of Sled Hill', SNOWY_A.TOP[0], SNOWY_A.TOP[1] + 2], ['the observatory', -2, -88], ['the frozen lake', -22, -30]];
+  SNOWY_A.lookout = WR(SNOWY_A.TOP[0] - 4, SNOWY_A.TOP[1] - 4, SNOWY_A.TOP[0] + 4, SNOWY_A.TOP[1] + 4);
+  SNOWY_A.trickSpots = [];
+  function snowyDressB(K, P) {
+    const q = { sled: null, rocket: null, festive: null }, L = K.L, { RUN } = P;
+    // chalets along the terraces (fronts facing the valley), the big tree on the middle terrace
+    const T = [[1.5, 0, -10], [4, 2.5, -23], [6.5, 5, -36], [9, 7.5, -48]];
+    let k = 0;
+    for (const [, , zz] of T) for (const x of [-26, -6, 8]) { if (K.T.inside(x, zz) && !L.kind(x, zz) && !L.kind(x + 2, zz) && !L.kind(x - 2, zz)) wChalet(K, x, zz, 0, { snow: true, w: 4.2, d: 4.2, wall: ['#a1785a', '#8d6e4c', '#b48a64', '#7b5a3e'][k % 4], roof: '#6d4029' }); k++; }
+    snowyTree(K, q, -20, -25);
+    const vendors = [wStall(K, 'igloo', 9, 13, Math.PI, { counter: '#e3f2fd', wall: '#bbdefb', awning: '#1e88e5', top: '#ffffff', shirt: '#c62828', hair: '#fafafa', goods: ['🧥', '🎅', '🍵'] })];
+    const water = wTrough(K, -4.4, 13.2);
+    // a stone bridge over the frozen river
+    for (let z = 2; z <= 8.5; z += 0.5) { const y = 0.3 + 0.35 * Math.sin(((z - 2) / 6.5) * Math.PI); K.sb(-1.6, y + 0.4, z, 0.3, 0.5, 0.5, '#9e9e9e'); K.sb(1.6, y + 0.4, z, 0.3, 0.5, 0.5, '#9e9e9e'); }
+    K.L.paths.find((p) => p.id === 'lane') && K.along(1, 9, 1.6, (x, z) => snowLamp(K, x, z));
+    snowman(K, 10, 15, 0.9); snowman(K, -22, 13); snowman(K, 4, -42, 1);
+    // the sled run: pad, sledge, flags
+    const sledMesh = pivot(K.root, RUN[0][0], K.gy(RUN[0][0], RUN[0][1]), RUN[0][1]); sledMesh.userData.noBake = true;
+    box(sledMesh, 0.6, 0.08, 1.1, '#c62828', 0, 0.16, 0); for (const sx of [-0.26, 0.26]) box(sledMesh, 0.05, 0.06, 1.2, '#9e9e9e', sx, 0.06, 0.02); box(sledMesh, 0.6, 0.18, 0.06, '#c62828', 0, 0.26, -0.55);
+    q.sled = { pad: new V3(RUN[0][0], 0, RUN[0][1]), path: RUN, mesh: sledMesh, x: RUN[0][0], z0: RUN[0][1], z1: RUN[RUN.length - 1][1], top: 10, hz1: 0 };
+    { const sp = textSprite('🛷 Sledding', 0.5); sp.position.set(RUN[0][0], K.gy(RUN[0][0], RUN[0][1]) + 2, RUN[0][1] - 1.4); K.root.add(sp); }
+    K.along(2, 6, 1.9, (x, z) => { const y = K.gy(x, z); K.sb(x, y + 0.5, z, 0.08, 1.0, 0.08, '#eeeeee'); K.sb(x + 0.15, y + 0.9, z, 0.3, 0.2, 0.03, '#ff7043'); K.round(x, z, 0.1); });
+    // the top: observatory and rocket
+    observatory(K, -5, -64);
+    snowyRocket(K, q, 6, -62);
+    K.bench(-1, -56, Math.PI);
+    // the frozen waterfall and the ice cave behind it
+    { const y0 = K.gy(-34, -9); for (let k2 = 0; k2 < 6; k2++) K.sb(-35.6, y0 + 0.6 + k2 * 0.9, -11.2 + (k2 % 2) * 0.3, 0.5, 0.9, 3.2 - k2 * 0.2, k2 % 2 ? '#d6eef8' : '#c4e6f6'); }
+    const icy = new THREE.MeshLambertMaterial({ color: '#b3e5fc', emissive: '#4fc3f7', emissiveIntensity: 0.3 });
+    const SC = L.tunnels.find((t) => t.id === 'snowcave');
+    if (SC) K.below(() => { for (const [i, j] of SC.cells) { const x = i + 0.5, z = j + 0.5, fl = K.gy(x, z); if (hash2(x * 2, z) < 0.25) { const h = 0.3 + K.r() * 0.6; box(K.root, 0.24, h, 0.24, icy, x + (K.r() - 0.5) * 0.6, fl + h / 2, z + (K.r() - 0.5) * 0.6); } } wSpot(K, -42.2, -18, 'hidden:snowcave', (g) => { box(g, 0.7, 0.45, 0.7, '#e8f0f8', 0, 0.22, 0); box(g, 0.5, 0.25, 0.5, '#2e6b3a', 0.05, 0.55, 0); }, 0.4); });
+    // the igloo in the east woods
+    snowyIgloo(K, 54.5, -29);
+    wSpot(K, 53.9, -29.4, 'hidden:igloo', (g) => { box(g, 0.4, 0.35, 0.4, '#e53935', 0, 0.18, 0); box(g, 0.42, 0.06, 0.1, '#ffd54f', 0, 0.3, 0); }, 0.3);
+    wildForest(K, 140, (x, z) => !L.kind(x, z) && (x > 22 || x < -32 || z < -52 || z > 9) && !(Math.abs(x) < 7 && z > 9) && Math.hypot(x - 54.5, z + 29) > 4.5 && Math.hypot(x, z + 62) > 9, (x, z) => wPine(K, x, z, 0.9 + K.r() * 0.5, { snow: true }), 2.4);
+    for (const [x, z, look] of [[-12, 14, 'signpost'], [16, 14, 'boulder'], [-24, -5, 'signpost'], [20, -14, 'boulder'], [-24, -40, 'boulder'], [12, -50, 'signpost'], [40, -8, 'boulder'], [-48, 0, 'boulder']]) if (K.T.inside(x, z) && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, 'sniff', look, 0.42);
+    return { q, vendors, water, ponds: [], extra: { env: { snowFall: true } } };
+  }
+  SNOWY_B.theme = SNOWY_THEME;
+  SNOWY_B.dress = (K) => snowyDressB(K, SNOWY_B);
+  SNOWY_B.tint = (x, z) => (z > 2.5 && z < 8 ? ['#c4e4f4', '#bfe1f2', '#cbe8f6'] : null);
+  SNOWY_B.tufts = (x, z, hh, zone, n, cr) => (cr || (z > 2.5 && z < 8) ? 'none' : n > 0.6 ? 'twigs' : 'snowy');
+  SNOWY_B.loopPath = 0;
+  SNOWY_B.range = { idle: 0, perUnit: 0 };
+  SNOWY_B.spawn = [0, 16];
+  SNOWY_B.secrets = [
+    { id: 'igloo', name: 'The igloo', rects: [WR(53.3, -30.2, 55.7, -27.8)], high: true, hint: 'Someone built an igloo in the snowy woods east of the sled run. Follow the little path into the trees.' },
+    { id: 'snowcave', name: 'The snow cave', rects: [WR(-46, -22, -38, -15)], under: true, high: true, hint: 'The waterfall west of the village froze solid one winter and never thawed. Something keeps it cold from behind.' },
+  ];
+  SNOWY_B.meet = [['the bridge', 0, 10], ['the big tree', -20, -21], ['the top of the sled run', 33, -46], ['the observatory', -2, -58]];
+  SNOWY_B.lookout = WR(-8, -66, 8, -54);
+  SNOWY_B.trickSpots = [];
+
+  // ---------- Moonlight Carnival, plan A: "The Pier" ----------
+  // A fairground by the sea at night. Past the gate, the plaza with the prize booth, then the promenade and the long
+  // pier out over the water: the game booths along it, the carousel halfway, the Ferris wheel on the pier head. The big
+  // top stands on the beach; a coaster called the Comet loops over the dunes; behind them a quiet beach hides the
+  // fortune teller's wagon.
+  const CARNIVAL_A = (() => {
+    const N = pkNoise(103);
+    const SEA = -36;
+    const ground = (x, z) => {
+      if (z < SEA) return -0.3;
+      let h = z < -18 ? 0.25 + (z - SEA) * 0.01 : 0.6 + 0.15 * N.fbm(x / 9, z / 9, 2);
+      // dunes along the east and west of the beach
+      const dune = Math.max(0, 1 - Math.abs(z + 24) / 6) * (Math.abs(x) > 24 ? 2.6 + 1.2 * N.fbm(x / 7, z / 7, 2) : 0);
+      return h + dune;
+    };
+    const plan = {
+      id: 'a', loc: 'carnival', seed: 107, mapVer: 1, gateW: 3,
+      X0: -64, X1: 64, Z0: -112, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-56, 8], [-60, -30], [-60, -44], [-18, -44], [-18, -108], [18, -108], [18, -44], [60, -44], [60, -30], [56, 8], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      lakes: [{ id: 'sea', rect: WR(-80, -120, 80, SEA), level: -0.55 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [-14, 8], [-22, -6], [-10, -16], [0, -20], [10, -16], [22, -6], [14, 8], [0, 18]], closed: true, w: 2.4, kind: 'pave' },
+        { id: 'wagon', pts: [[40, -16], [46, -24], [46, -32]], w: 1.4, kind: 'sand', edge: false },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }, { rect: WR(-20, -20, 20, -16), h: 0.7, soft: 2 }, { c: [-34, -27, 6], h: 0.4, soft: 2 }],
+      decks: [
+        { kind: 'boardwalk', rect: WR(-4, -92, 4, -16), h: 0.9 },
+        { kind: 'boardwalk', rect: WR(-11, -72, 11, -54), h: 0.9 },
+        { kind: 'boardwalk', rect: WR(-16, -106, 16, -90), h: 0.9 },
+      ],
+      startCell: [0, 17],
+    };
+    plan.marks = [[0, -62, 'carousel'], [0, -99, 'wheel'], [-34, -27, 'big top'], [46, -32, 'wagon'], [0, -20, 'prom']];
+    Object.assign(plan, { SEA });
+    return plan;
+  })();
+  // ---------- Moonlight Carnival, plan B: "Lantern Lake" ----------
+  // Up the midway between the booths to the carousel plaza. West, Lantern Lake with paper lanterns floating on it and a
+  // boardwalk round its shore. East, Wheel Hill: a path spirals up to the Ferris wheel on its top (the best view of the
+  // fair). Through the hill runs the Tunnel of Lights; it lets you out into a quiet hollow where the fortune teller
+  // keeps her wagon. North in the grove, the big top.
+  const CARNIVAL_B = (() => {
+    const N = pkNoise(109);
+    const HILL = wCone(32, -56, 20, 7.2, 0.4);
+    const SP = wSwitchbacks(HILL, 0.8, [2.4, 2.2, 1.8], Math.PI / 2 + 0.9, Math.PI / 2 - 1.1, 2.5);
+    const HOLLOW = pkBlob(46, -74, 7, 0.2, 5, 22);
+    const ground = (x, z) => {
+      let h = 0.5 + 0.25 * N.fbm(x / 12, z / 12, 2);
+      const hc = HILL.h(x, z), dh = Math.hypot(x - 46, z + 74);
+      if (dh > 7.5 && dh < 13) h = Math.max(h, 3.2 + 0.8 * N.fbm(x / 4, z / 4, 2));        // a ring of rock round the hollow
+      return Math.max(h, hc + (hc > 0 ? 0.3 * N.fbm(x / 5, z / 5, 2) : 0));
+    };
+    const plan = {
+      id: 'b', loc: 'carnival', seed: 113, mapVer: 1, gateW: 3,
+      X0: -64, X1: 64, Z0: -112, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-56, 4], [-62, -40], [-54, -96], [-20, -108], [20, -108], [56, -96], [62, -60], [58, -10], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => (HILL.h(x, z) > 1.5 && Math.hypot(x - HILL.cx, z - HILL.cz) > 4.2) || (Math.hypot(x - 46, z + 74) > 7.5 && Math.hypot(x - 46, z + 74) < 13),
+      plateaus: [{ id: 'hollow', poly: HOLLOW, h: 0.5, rim: 1, sink: true, cliff: HOLLOW.map((_, k) => k) }],
+      lakes: [{ id: 'lake', lobes: [{ x: -28, z: -50, rx: 15, rz: 11, a: 0.6 }, { x: -18, z: -62, rx: 7, rz: 5, a: 1.4 }], level: 0.05 }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [0, 0], [0, -20], [-10, -34], [-14, -66], [-30, -72], [-46, -60], [-46, -38], [-30, -30], [-10, -30], [0, -20], [12, -30], [14, -48], [0, -80], [0, -94], [-6, -80], [4, -60], [10, -36], [6, -16], [2, 0], [0, 18]], closed: true, w: 2.4, kind: 'pave' },
+        { id: 'hill', pts: [[16, -40]].concat(SP.pts), hs: [0.6].concat(SP.hs), w: 2.0, kind: 'pave' },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }, { c: [HILL.cx, HILL.cz, 4.4], h: 7.4, soft: 0 }, { c: [0, -34, 7], h: 0.6, soft: 2 }, { c: [0, -94, 6], h: 0.55, soft: 2 }],
+      decks: [{ kind: 'boardwalk', rect: WR(-14.5, -62, -12.5, -38), h: 0.45 }, { kind: 'bridge', rect: WR(-17, -68.5, -15, -64), axis: 'z', h: 0.5 }],
+      tunnels: [{ id: 'lights', pts: [[13, -66], [20, -64.5], [28, -66], [36, -68], [41.5, -71.5]], w: 2.8, floors: [0.55, 0.55, 0.55, 0.55, 0.55], depth: 0, open0: true, open1: true, cover: 1.4, ceil: 2.0 }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[HILL.cx, HILL.cz, 'wheel'], [0, -34, 'carousel'], [46, -74, 'hollow'], [0, -94, 'bigtop'], [-28, -50, 'lake'], [24, -65, 'tunnel']];
+    Object.assign(plan, { HILL, HOLLOW });
+    return plan;
+  })();
+
+  // ---------- Moonlight Carnival: the look and the things in it ----------
+  const CARNIVAL_THEME = {
+    grass: ['#62704c', '#5c6a47', '#687751'], outside: '#4f5d3f', outsideB: '#4a573b',
+    side: '#6d5a3e', rock: '#8a8278', stair: '#a1785a', stairSide: '#7b5a3e', earth: '#6d5a3e', lift: 0.01,
+    kinds: { pave: ['#b59c78', '#ad9472', '#bca47f'], sand: ['#d9c48e', '#d2bd86', '#dfcb96'], gravelEdge: ['#5f6d4a', '#5a6845', '#64724f'], dirtEdge: ['#5f6d4a', '#5a6845', '#64724f'], boards: ['#a37a52', '#98704a', '#ab825a'], dirt: ['#a08a68', '#988262', '#a89270'] },
+    crag: (x, z, hh, j) => (j < 0.5 ? '#6e6a5e' : '#7a7568'),
+    edge: 'fence', fence: '#d7ccc8',
+    water: { deep: '#1d3d66', mid: '#25497a', shallow: '#33598a', creek: '#33598a' },
+    gatePost: '#8d6e63', gateTop: '#e53935', homeSign: '🏠 Home',
+    tuftLooks: { fair: { n: 1, p: 0.35, h: [0.1, 0.08], cols: ['#5f8a4a', '#6a9452'], fl: 0.12, flc: ['#ff5252', '#ffeb3b', '#40c4ff', '#e040fb', '#69f0ae'] }, marram: { n: 2, p: 0.4, h: [0.22, 0.2], w: 0.08, cols: ['#9aa85c', '#8d9b52'] } },
+    beyond: (K, FAR, outside) => wWoods(K, FAR, outside, { n: 260, pine: false, cols: ['#3a4a30', '#34432b', '#405236'], keep: (x, z) => z > -40 }),
+  };
+  // a Ferris wheel (faces +z before rotating), turning in game.js
+  function ferrisWheel(K, q, x, z, rot, R = 6) {
+    const y = K.gy(x, z), base = pivot(K.root, x, y, z); base.rotation.y = rot; base.userData.noBake = true;
+    const hubY = R + 1.4;
+    for (const sz of [-0.45, 0.45]) for (const lx of [-1, 1]) { const leg = pivot(base, lx * 2, 0, sz); leg.rotation.z = -lx * 0.27; box(leg, 0.28, hubY + 0.5, 0.28, '#9e9e9e', 0, (hubY + 0.5) / 2, 0); }
+    box(base, 5.6, 0.3, 2.6, '#757575', 0, 0.15, 0);
+    const wheel = pivot(base, 0, hubY, 0);
+    box(wheel, 0.7, 0.7, 1.1, '#e0e0e0', 0, 0, 0);
+    for (let k = 0; k < 20; k++) { const a = (k / 20) * Math.PI * 2; const seg = box(wheel, 0.2, (2 * Math.PI * R) / 20 + 0.1, 0.2, k % 2 ? '#e53935' : '#fdd835', Math.sin(a) * R, Math.cos(a) * R, 0); seg.rotation.z = -a + Math.PI / 2; box(wheel, 0.16, 0.16, 0.16, M.bulbs[k % 5], Math.sin(a) * (R + 0.2), Math.cos(a) * (R + 0.2), 0.14).rotation.z = -a; }
+    const gondolas = [];
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2; box(wheel, 0.1, R, 0.1, '#bdbdbd', Math.sin(a) * R / 2, Math.cos(a) * R / 2, 0).rotation.z = -a;
+      const gp = pivot(wheel, Math.sin(a) * R, Math.cos(a) * R, 0.55); box(gp, 0.08, 0.5, 0.08, '#9e9e9e', 0, -0.25, 0); box(gp, 1.0, 0.6, 0.8, ['#42a5f5', '#ef5350', '#66bb6a', '#ffca28', '#ab47bc'][k % 5], 0, -0.8, 0); box(gp, 1.05, 0.08, 0.85, '#fafafa', 0, -0.48, 0); gondolas.push(gp);
+    }
+    const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot)), hw = (c * 6 + s * 2.8) / 2, hd = (s * 6 + c * 2.8) / 2;
+    K.solid(x - hw, z - hd, x + hw, z + hd);
+    q.wheel = { group: wheel, gondolas, spot: new V3(x + Math.sin(rot) * 3.4, 0, z + Math.cos(rot) * 3.4), speed: 0.12 };
+    const sign = textSprite('🎡 Ferris wheel', 0.5); sign.position.set(x + Math.sin(rot) * 2.2, y + 1.7, z + Math.cos(rot) * 2.2); K.root.add(sign);
+    K.taken.push([x, z, R]);
+  }
+  function carouselAt(K, q, x, z) {
+    const y = K.gy(x, z), car = pivot(K.root, x, y, z); car.userData.noBake = true;
+    for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; box(car, 2.2, 0.25, 1.0, k % 2 ? '#f8bbd0' : '#fff59d', Math.sin(a) * 1.6, 0.12, Math.cos(a) * 1.6).rotation.y = a; }
+    box(car, 0.25, 3, 0.25, M.gold, 0, 1.5, 0);
+    for (let k = 0; k < 3; k++) box(car, 5.4 - k * 1.6, 0.35, 5.4 - k * 1.6, k % 2 ? '#ffffff' : '#e53935', 0, 3 + k * 0.35, 0);
+    for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2, hx = Math.sin(a) * 1.8, hz = Math.cos(a) * 1.8; box(car, 0.06, 2.6, 0.06, M.gold, hx, 1.6, hz); const horse = pivot(car, hx, 1.0, hz); horse.rotation.y = a + Math.PI / 2; const col = ['#ffffff', '#ffe0b2', '#e1bee7'][k % 3]; box(horse, 0.24, 0.32, 0.6, col, 0, 0, 0); box(horse, 0.2, 0.3, 0.22, col, 0, 0.22, 0.3); box(horse, 0.08, 0.2, 0.3, '#8d6e63', 0, 0.28, 0.12); }
+    for (let k = 0; k < 16; k++) { const a = (k / 16) * Math.PI * 2; box(car, 0.12, 0.12, 0.12, M.bulbs[k % 5], Math.sin(a) * 2.7, 3.0, Math.cos(a) * 2.7); }
+    K.colliders.push({ x, z, r: 2.9 });
+    q.carousel = car;
+    K.taken.push([x, z, 4]);
+  }
+  function carnivalBooths(K, q, list) {
+    const decor = [
+      (g) => { for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; box(g, 0.1, 0.1, 0.1, '#ff7043', Math.sin(a) * 0.35, 1.5 + Math.cos(a) * 0.35, -0.5); } },
+      (g) => { for (let k = 0; k < 5; k++) box(g, 0.1, 0.3, 0.1, ['#43a047', '#1e88e5', '#e53935'][k % 3], -0.6 + k * 0.3, 1.07, 0.1); },
+      (g) => { box(g, 0.2, 1.6, 0.2, '#fafafa', 0.5, 1.7, -0.5); box(g, 0.3, 0.3, 0.3, M.gold, 0.5, 2.6, -0.5); },
+    ];
+    list.forEach(([x, z, rot, c], k) => { const b = gameBooth(K.root, K.colliders, x, z, rot, { counter: '#fff3e0', wall: c, awning: c, decor: decor[k % 3] }); b.group.position.y = K.gy(x, z); b.group.userData.noBake = true; q.booths.push(b); K.taken.push([x, z, 2.4]); });
+  }
+  // the big top: a striped tent you can walk into (the canvas fades), with a little ring inside
+  function bigTop(K, cx, cz, flapSide = -1) {
+    const y = K.gy(cx, cz), tent = pivot(K.root, cx, y, cz);
+    const stripe = (k) => (k % 2 ? '#ffffff' : '#e53935');
+    for (let k = 0; k < 12; k++) {
+      const t = -3 + k * 0.5 + 0.25;
+      box(tent, 0.5, 2.0, 0.3, stripe(k), t, 1.0, -2.85); box(tent, 0.5, 2.0, 0.3, stripe(k), t, 1.0, 2.85);
+      if (flapSide < 0 || Math.abs(t) > 0.8) box(tent, 0.3, 2.0, 0.5, stripe(k + 1), 2.85, 1.0, t);
+      if (flapSide > 0 || Math.abs(t) > 0.8) box(tent, 0.3, 2.0, 0.5, stripe(k + 1), -2.85, 1.0, t);
+    }
+    for (let k = 0; k < 5; k++) box(tent, 6.4 - k * 1.3, 0.55, 6.4 - k * 1.3, k % 2 ? '#ffffff' : '#e53935', 0, 2.15 + k * 0.5, 0);
+    box(tent, 0.1, 0.9, 0.1, M.gold, 0, 4.9, 0); box(tent, 0.5, 0.3, 0.04, '#ffd54f', 0.27, 5.2, 0);
+    box(tent, 3.6, 0.04, 3.6, '#e6c35c', 0, 0.02, 0); box(tent, 3.8, 0.2, 0.15, '#e53935', 0, 0.1, -1.8); box(tent, 3.8, 0.2, 0.15, '#e53935', 0, 0.1, 1.8); box(tent, 0.15, 0.2, 3.8, '#e53935', 1.8, 0.1, 0);
+    box(tent, 0.6, 0.4, 0.6, '#1e88e5', 0.6, 0.2, 0.4); box(tent, 0.62, 0.06, 0.62, '#ffd54f', 0.6, 0.42, 0.4); box(tent, 0.18, 0.18, 0.18, M.bulbs[1], 1.9, 1.6, -1.9);
+    for (const [x0, x1, z0, z1] of [[-3.1, 3.1, -3.1, -2.6], [-3.1, 3.1, 2.6, 3.1], flapSide < 0 ? [2.6, 3.1, -2.6, 2.6] : [-3.1, -2.6, -2.6, 2.6], flapSide < 0 ? [-3.1, -2.6, -2.6, -0.8] : [2.6, 3.1, -2.6, -0.8], flapSide < 0 ? [-3.1, -2.6, 0.8, 2.6] : [2.6, 3.1, 0.8, 2.6]]) K.solid(cx + x0, cz + z0, cx + x1, cz + z1);
+    K.extraRoofs.push({ id: 'bigtop', test: [WR(cx - 2.6, cz - 2.6, cx + 2.6, cz + 2.6)], mats: fadeable(tent) });
+    K.taken.push([cx, cz, 4.5]);
+  }
+  function fortuneWagon(K, x, z, rot) {
+    const y = K.gy(x, z), wg = pivot(K.root, x, y, z); wg.rotation.y = rot;
+    box(wg, 3.2, 1.8, 1.8, '#7e57c2', 0, 1.25, 0); box(wg, 3.4, 0.25, 2.0, '#ffd54f', 0, 2.25, 0); box(wg, 2.2, 0.35, 1.4, '#5e35b1', 0, 2.5, 0);
+    for (const [a, b] of [[-1, -0.95], [1, -0.95], [-1, 0.95], [1, 0.95]]) box(wg, 0.7, 0.7, 0.12, '#5d4037', a, 0.35, b);
+    box(wg, 0.8, 0.8, 0.06, M.window, 0.6, 1.4, 0.92); box(wg, 0.3, 0.3, 0.3, M.orb, 0.6, 1.4, 0.7); box(wg, 0.6, 1.3, 0.06, '#4527a0', -0.8, 1.0, 0.92);
+    for (const k of [-0.85, 0.85]) K.colliders.push({ x: x + Math.cos(rot) * k, z: z - Math.sin(rot) * k, r: 1.0 });
+    K.sb(x + 2.6, y + 0.3, z + 0.4, 0.7, 0.6, 0.7, '#8d6e4c'); K.round(x + 2.6, z + 0.4, 0.45);
+  }
+  // strings of bulbs between poles
+  function lightString(K, pts, sag = 0.5) {
+    for (const [x, z] of pts) { const y = K.gy(x, z); K.sb(x, y + 1.4, z, 0.12, 2.8, 0.12, '#5d4037'); K.box(0.26, 0.26, 0.26, M.bulbs[Math.floor(K.r() * 5)], x, y + 2.85, z); K.round(x, z, 0.15); }
+    for (let k = 0; k < pts.length - 1; k++) { const [ax, az] = pts[k], [bx, bz] = pts[k + 1], ya = K.gy(ax, az) + 2.65, yb = K.gy(bx, bz) + 2.65, n = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.9); for (let s = 1; s < n; s++) { const t = s / n; K.box(0.12, 0.12, 0.12, M.bulbs[(s + k) % 5], ax + (bx - ax) * t, ya + (yb - ya) * t - Math.sin(t * Math.PI) * sag, az + (bz - az) * t); } }
+  }
+  // the Comet: a little coaster on stilts, its car running round and round
+  function coaster(K, pts, H) {
+    const track = [], N2 = pts.length;
+    for (let k = 0; k < N2; k++) { const [ax, az] = pts[k], [bx, bz] = pts[(k + 1) % N2], n = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.6); for (let s = 0; s < n; s++) { const t = s / n; track.push([ax + (bx - ax) * t, az + (bz - az) * t, H[k] + (H[(k + 1) % N2] - H[k]) * t]); } }
+    track.forEach(([x, z, h], i) => { const y = K.gy(x, z); K.sb(x, y + h, z, 0.7, 0.12, 0.7, i % 2 ? '#e53935' : '#fafafa'); if (i % 6 === 0) { K.sb(x, y + h / 2, z, 0.14, h, 0.14, '#9e9e9e'); K.round(x, z, 0.12); } });
+    const car = pivot(K.root); car.userData.noBake = true; box(car, 0.8, 0.45, 1.1, '#1e88e5', 0, 0.3, 0); box(car, 0.7, 0.1, 0.9, '#ffd54f', 0, 0.55, 0);
+    K.anims.push((t) => { const f = (t * 9) % track.length, i = Math.floor(f), [x, z, h] = track[i], [nx, nz] = track[(i + 1) % track.length]; car.position.set(x, K.gy(x, z) + h + 0.1, z); car.rotation.y = Math.atan2(nx - x, nz - z); });
+  }
+  const carnivalSpots = { hay: (g) => { box(g, 0.9, 0.5, 0.6, '#e6c35c', 0, 0.25, 0); box(g, 0.92, 0.06, 0.62, '#c9a43c', 0, 0.3, 0); }, popcorn: (g) => { box(g, 0.35, 0.45, 0.35, '#e53935', 0, 0.22, 0); box(g, 0.36, 0.45, 0.1, '#ffffff', 0, 0.22, 0); box(g, 0.3, 0.12, 0.3, '#fff59d', 0, 0.5, 0); } };
+  function tentCone(K, x, z, c) { const y = K.gy(x, z); for (let k = 0; k < 4; k++) K.sb(x, y + 0.3 + k * 0.6, z, 3.4 - k * 0.8, 0.6, 3.4 - k * 0.8, k % 2 ? c : '#ffffff'); K.sb(x, y + 2.8, z, 0.1, 0.8, 0.1, '#ffd54f'); K.round(x, z, 1.8); K.taken.push([x, z, 2.5]); }
+  function carnivalDressA(K, P) {
+    const q = { wheel: null, carousel: null, booths: [] }, L = K.L;
+    ferrisWheel(K, q, 0, -100, 0, 6.2);
+    carouselAt(K, q, 0, -63);
+    carnivalBooths(K, q, [[-2.8, -44, Math.PI / 2, '#e53935'], [2.8, -52, -Math.PI / 2, '#1e88e5'], [-2.8, -80, Math.PI / 2, '#8e24aa']]);
+    const vendors = [wStall(K, 'prizes', 12, 2, -Math.PI / 2, { counter: '#ffecb3', wall: '#ff7043', awning: '#7e57c2', top: '#fff8e1', shirt: '#7e57c2', hair: '#ff8a65', goods: ['🧸', '🦄', '🎟️'] })];
+    const water = K.drinkFountain(-8, 10);
+    // lamps and bulbs along the pier, railings come with the deck
+    lightString(K, [[-3.6, -18], [-3.6, -32], [-3.6, -46], [-3.6, -60]], 0.4); lightString(K, [[3.6, -18], [3.6, -32], [3.6, -46], [3.6, -60]], 0.4);
+    lightString(K, [[-3.6, -72], [-3.6, -88], [-15, -92]], 0.4); lightString(K, [[3.6, -72], [3.6, -88], [15, -92]], 0.4);
+    lightString(K, [[-18, 6], [-22, -8], [-12, -18], [12, -18], [22, -8], [18, 6]], 0.6);
+    // the big top on the beach, tents and carts on the plaza
+    bigTop(K, -34, -27, 1);
+    wSpot(K, -33.2, -28.6, 'hidden:bigtop', carnivalSpots.popcorn, 0.35);
+    tentCone(K, -26, 8, '#e53935'); tentCone(K, 26, 8, '#1e88e5'); tentCone(K, -30, -6, '#8e24aa');
+    for (const [x, z, c] of [[-8, 14, '#f48fb1'], [8, 14, '#ffd54f'], [16, -10, '#80deea']]) { const y = K.gy(x, z); K.sb(x, y + 0.6, z, 1.2, 0.8, 0.8, c); K.sb(x, y + 1.6, z, 1.3, 0.1, 0.9, '#ffffff'); K.sb(x, y + 1.3, z, 0.06, 0.6, 0.06, '#eeeeee'); K.round(x, z, 0.75); }
+    // the Comet over the east dunes
+    coaster(K, [[26, -8], [44, -10], [50, -20], [40, -28], [28, -22]], [2.2, 4.6, 3.2, 5.4, 2.6]);
+    // the fortune teller behind the dunes
+    fortuneWagon(K, 47, -33.5, 0.3);
+    wSpot(K, 44.2, -30.6, 'hidden:wagon', carnivalSpots.hay, 0.42);
+    for (const [x, z, k] of [[-6, -6, 'hay'], [6, -6, 'popcorn'], [-18, 12, 'hay'], [20, 14, 'popcorn'], [-14, -24, 'hay'], [14, -26, 'popcorn'], [-28, -38, 'hay'], [30, -38, 'popcorn']]) if (K.T.inside(x, z) && !L.kind(x, z) && !L.deck(x, z)) wSpot(K, x, z, 'sniff', carnivalSpots[k], 0.42);
+    return { q, vendors, water, ponds: [] };
+  }
+  CARNIVAL_A.theme = CARNIVAL_THEME;
+  CARNIVAL_A.dress = (K) => carnivalDressA(K, CARNIVAL_A);
+  CARNIVAL_A.tint = (x, z) => (z < -18 ? ['#d9c48e', '#d2bd86', '#dfcb96'] : null);
+  CARNIVAL_A.tufts = (x, z, hh, zone, n, cr) => (z < -18 ? (hh > 0.8 ? 'marram' : 'none') : 'fair');
+  CARNIVAL_A.loopPath = 0;
+  CARNIVAL_A.range = { idle: 0, perUnit: 0 };
+  CARNIVAL_A.spawn = [0, 16];
+  CARNIVAL_A.secrets = [
+    { id: 'bigtop', name: 'Inside the big top', rects: [WR(-36.6, -29.6, -31.4, -24.4)], hint: 'The big top on the beach looks closed, but the flap on the west side is never tied.' },
+    { id: 'wagon', name: 'The fortune teller’s wagon', rects: [WR(40, -38, 54, -28)], hint: 'Madame Zelda parks her wagon where the music is quietest: behind the dunes past the coaster. She says she knew you’d come.' },
+  ];
+  CARNIVAL_A.meet = [['the carousel', 0, -58], ['the Ferris wheel', 0, -94], ['the prize booth', 9, 2], ['the end of the promenade', -16, -18]];
+  CARNIVAL_A.lookout = WR(-15, -106, 15, -92);
+  CARNIVAL_A.trickSpots = [];
+  // paper lanterns floating on the lake, bobbing and drifting slowly
+  function lakeLanterns(K, cx, cz, rx, rz, y, n = 26) {
+    const g = pivot(K.root); g.userData.noBake = true;
+    const L2 = [];
+    for (let k = 0; k < n; k++) { const m = box(g, 0.32, 0.36, 0.32, M.bulbs[k % 5], 0, 0, 0); L2.push({ m, a: K.r() * 6.28, r: 0.25 + K.r() * 0.75, s: 0.02 + K.r() * 0.04, o: K.r() * 6 }); }
+    K.anims.push((t) => L2.forEach((l) => { const a = l.a + t * l.s; const x = cx + Math.cos(a) * rx * l.r, z = cz + Math.sin(a) * rz * l.r; l.m.position.set(x, y + 0.2 + Math.sin(t * 1.3 + l.o) * 0.05, z); }));
+  }
+  function carnivalDressB(K, P) {
+    const q = { wheel: null, carousel: null, booths: [] }, L = K.L, { HILL } = P;
+    ferrisWheel(K, q, HILL.cx, HILL.cz - 0.6, 0, 5.4);
+    carouselAt(K, q, 0, -36);
+    carnivalBooths(K, q, [[-4.6, -4, Math.PI / 2, '#e53935'], [4.6, -10, -Math.PI / 2, '#1e88e5'], [-4.6, -16, Math.PI / 2, '#8e24aa']]);
+    const vendors = [wStall(K, 'prizes', 4.8, 2, -Math.PI / 2, { counter: '#ffecb3', wall: '#ff7043', awning: '#7e57c2', top: '#fff8e1', shirt: '#7e57c2', hair: '#ff8a65', goods: ['🧸', '🦄', '🎟️'] })];
+    const water = K.drinkFountain(-6, 10);
+    // the midway: strings of bulbs on both sides, tents behind the booths
+    lightString(K, [[-3.2, 14], [-3.2, 4], [-3.2, -8], [-3.2, -20], [-6, -28]], 0.4); lightString(K, [[3.2, 14], [3.2, 4], [3.2, -8], [3.2, -20], [6, -28]], 0.4);
+    tentCone(K, -12, 4, '#e53935'); tentCone(K, 12, -6, '#1e88e5'); tentCone(K, -12, -18, '#43a047'); tentCone(K, 14, 10, '#8e24aa');
+    // the lake and its lanterns, a little boat
+    lakeLanterns(K, -28, -50, 13, 9.5, 0.05);
+    { const b = pivot(K.root, -30, -0.05, -45); b.userData.noBake = true; box(b, 1.2, 0.35, 2.6, '#f06292', 0, 0, 0); box(b, 0.9, 0.06, 2.3, '#fce4ec', 0, 0.12, 0); box(b, 0.5, 0.5, 0.06, '#e53935', 0, 0.4, 0.9); K.anims.push((t) => { b.position.x = -30 + Math.sin(t * 0.1) * 6; b.position.z = -48 + Math.cos(t * 0.1) * 4; b.rotation.y = t * 0.1; }); }
+    lightString(K, [[-12, -36], [-10, -50], [-12, -64]], 0.3);
+    // Wheel Hill: posts with bulbs up the spiral path
+    K.along(1, 8, 1.5, (x, z) => { const y = K.gy(x, z); K.sb(x, y + 0.8, z, 0.1, 1.6, 0.1, '#5d4037'); K.box(0.22, 0.22, 0.22, M.bulbs[Math.floor(K.r() * 5)], x, y + 1.7, z); K.round(x, z, 0.1); });
+    // the Tunnel of Lights: bulbs all along its roof, hearts at both ends
+    const TL = L.tunnels.find((t) => t.id === 'lights');
+    if (TL) K.below(() => { let n = 0; for (const [i, j] of TL.cells) { const x = i + 0.5, z = j + 0.5; if (!L.covered(x, z) || n++ % 2) continue; K.box(0.14, 0.14, 0.14, M.bulbs[n % 5], x, K.gy(x, z) + 1.7, z); } });
+    for (const [x, z] of [[13, -64], [41, -73.5]]) { const y = K.gy(x, z); K.sb(x, y + 2.6, z, 0.5, 0.5, 0.2, '#e91e63'); const sp = textSprite('💕', 0.5); sp.position.set(x, y + 3.3, z); K.root.add(sp); }
+    // the hollow: the fortune teller's wagon
+    fortuneWagon(K, 47.5, -76.5, -0.4);
+    wSpot(K, 44, -72.6, 'hidden:wagon', carnivalSpots.hay, 0.42);
+    // the big top in the grove
+    bigTop(K, 0, -99, -1);
+    wSpot(K, 0.8, -100.4, 'hidden:bigtop', carnivalSpots.popcorn, 0.35);
+    wildForest(K, 70, (x, z) => !L.kind(x, z) && !L.deck(x, z) && L.waterDist(x, z) > 2 && (z < -82 || x < -46 || x > 48 || (x < -20 && z > -20)) && Math.hypot(x, z + 99) > 6 && Math.hypot(x - 46, z + 74) > 14, (x, z) => { const y = K.gy(x, z); oakTree(K.root, x, y, z, K.r, 1.0 + K.r() * 0.3); K.round(x, z, 0.4); K.taken.push([x, z, 1.6]); }, 3);
+    for (const [x, z, k] of [[-8, 8, 'hay'], [8, -2, 'popcorn'], [-8, -26, 'hay'], [10, -30, 'popcorn'], [-48, -30, 'hay'], [-40, -74, 'popcorn'], [20, -84, 'hay'], [-14, -92, 'popcorn']]) if (K.T.inside(x, z) && !L.kind(x, z) && !L.deck(x, z) && !L.crag(x, z)) wSpot(K, x, z, 'sniff', carnivalSpots[k], 0.42);
+    return { q, vendors, water, ponds: [] };
+  }
+  CARNIVAL_B.theme = CARNIVAL_THEME;
+  CARNIVAL_B.dress = (K) => carnivalDressB(K, CARNIVAL_B);
+  CARNIVAL_B.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'fair');
+  CARNIVAL_B.loopPath = 0;
+  CARNIVAL_B.range = { idle: 0, perUnit: 0 };
+  CARNIVAL_B.spawn = [0, 16];
+  CARNIVAL_B.secrets = [
+    { id: 'bigtop', name: 'Inside the big top', rects: [WR(-2.6, -101.6, 2.6, -96.4)], hint: 'The big top stands in the grove at the far end of the fair. Its flap on the east side is never tied.' },
+    { id: 'wagon', name: 'The fortune teller’s wagon', rects: [WR(38, -82, 54, -66)], hint: 'Madame Zelda parks her wagon where no path goes. Couples who ride through the Tunnel of Lights sometimes come out and find her.' },
+  ];
+  CARNIVAL_B.meet = [['the carousel', 0, -30], ['the top of Wheel Hill', CARNIVAL_B.HILL.cx, CARNIVAL_B.HILL.cz + 3], ['the lantern lake', -12, -44], ['the prize booth', 2.4, 2]];
+  CARNIVAL_B.lookout = WR(CARNIVAL_B.HILL.cx - 4, CARNIVAL_B.HILL.cz - 4, CARNIVAL_B.HILL.cx + 4, CARNIVAL_B.HILL.cz + 4);
+  CARNIVAL_B.trickSpots = [];
+
+  // ---------- Fairy Realm, plan A: "Floating Isles" ----------
+  // Islands hang in a sky of pink cloud. From the gate isle a vine bridge leads up to the Orb Isle, where the four stone
+  // dogs watch the glowing orb. Bridges reach the fairy shop's isle and the Grove of giant mushrooms; from the Grove a
+  // long bridge climbs to the Falls Isle, whose waterfall pours off its edge into the clouds (a glowing grotto hides
+  // behind it). From there floating stones rise, step by step, through the air to the highest isle and its fairy ring.
+  const FAIRY_A = (() => {
+    const N = pkNoise(127);
+    const ISLES = [
+      { id: 'gate', p: pkBlob(0, 8, 12.5, 0.18, 3, 26, 1.1, 0.95), h: 0.6 },
+      { id: 'orb', p: pkBlob(0, -36, 12.5, 0.16, 5, 28), h: 2 },
+      { id: 'shop', p: pkBlob(30.5, -34, 8, 0.2, 7, 22), h: 1.2 },
+      { id: 'grove', p: pkBlob(-33, -32, 10.5, 0.2, 9, 26), h: 3.4 },
+      { id: 'falls', p: pkBlob(-26, -72, 9.5, 0.18, 11, 24), h: 5 },
+      { id: 'ring', p: pkBlob(10, -76, 6.2, 0.12, 13, 20), h: 9 },
+    ];
+    const isle = (x, z) => ISLES.find((I) => inPoly(I.p, x, z)) || null;
+    const mound = (x, z) => Math.max(0, 1 - Math.hypot(x + 27, z + 76) / 6.5);
+    const ground = (x, z) => { const I = isle(x, z); if (!I) return 0; return I.h + 0.25 * N.fbm(x / 6, z / 6, 2) * clamp(pkPolyDist(I.p, x, z) / 3, 0, 1) + (I.id === 'falls' ? 4 * Math.min(1, mound(x, z) * 1.6) : 0); };
+    const steps = [];
+    for (let k = 0; k < 11; k++) { const x0 = -17.5 + k * 1.95; steps.push({ kind: 'float', rect: WR(x0, -76.2, x0 + 1.95, -74.2), h: +(5.3 + k * 0.33).toFixed(2) }); }
+    const plan = {
+      id: 'a', loc: 'fairy', seed: 131, mapVer: 1, gateW: 2.6,
+      X0: -56, X1: 50, Z0: -96, Z1: 23,
+      outline: [[-4, 19], [-14, 19], [-48, 0], [-50, -40], [-44, -90], [24, -92], [46, -50], [44, -14], [16, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => { const I = isle(x, z); return !!I && I.id === 'falls' && mound(x, z) > 0.12; },
+      lakes: [{ id: 'void', fn: (x, z) => !isle(x, z), level: 0, look: 'void', steepBanks: true }, { id: 'pond', lobes: [{ x: -36, z: -27, rx: 3.6, rz: 2.6 }], level: 3.05, look: 'glow' }],
+      paths: [
+        { id: 'loop', pts: [[0, 18], [0, 4], [0, -26], [-6, -36], [0, -45], [8, -36], [0, -27], [0, 4], [0, 18]], closed: true, w: 2.0, kind: 'petal', flatten: false, edge: false },
+      ],
+      decks: [
+        { kind: 'bridge', rect: WR(-1.3, -9, 1.3, -3.5), axis: 'z', h: 0.85 }, { kind: 'bridge', rect: WR(-1.3, -14.5, 1.3, -9), axis: 'z', h: 1.2 },
+        { kind: 'bridge', rect: WR(-1.3, -20, 1.3, -14.5), axis: 'z', h: 1.55 }, { kind: 'bridge', rect: WR(-1.3, -25, 1.3, -20), axis: 'z', h: 1.85 },
+        { kind: 'bridge', rect: WR(11.5, -35.2, 23.5, -32.8), axis: 'x', h: 1.6 },
+        { kind: 'bridge', rect: WR(-16, -36.2, -11.5, -33.8), axis: 'x', h: 2.3 }, { kind: 'bridge', rect: WR(-19.5, -36.2, -16, -33.8), axis: 'x', h: 2.7 }, { kind: 'bridge', rect: WR(-23.5, -36.2, -19.5, -33.8), axis: 'x', h: 3.1 },
+        { kind: 'bridge', rect: WR(-29.6, -48, -27.2, -42), axis: 'z', h: 3.7 }, { kind: 'bridge', rect: WR(-29.6, -54, -27.2, -48), axis: 'z', h: 4.1 }, { kind: 'bridge', rect: WR(-29.6, -59, -27.2, -54), axis: 'z', h: 4.45 }, { kind: 'bridge', rect: WR(-29.6, -64, -27.2, -59), axis: 'z', h: 4.75 },
+      ].concat(steps),
+      tunnels: [{ id: 'fairygrotto', pts: [[-21, -64.5], [-22, -69], [-24, -71.5]], w: 2.6, floors: [5, 5, 5], depth: 0, open0: true, open1: false, cover: 1.2, ceil: 1.8, rooms: [{ x: -25, z: -73.5, r: 2.4, floor: 5, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = ISLES.map((I) => [I.p.reduce((a, p) => a + p[0], 0) / I.p.length, I.p.reduce((a, p) => a + p[1], 0) / I.p.length, I.id]).concat([[-25, -73.5, 'grotto']]);
+    Object.assign(plan, { ISLES, isle });
+    return plan;
+  })();
+  // ---------- Fairy Realm, plan B: "The Giant Garden" ----------
+  // Here you are tiny. Grass taller than a house, flowers like trees, a teacup as big as a pond. Steps of shelf fungus
+  // spiral up the Great Toadstool, where the stone dogs watch the orb on its cap; from there leaves lead higher still,
+  // to the fairy ring on the tallest toadstool of all. The glowing grotto is inside an old hollow stump.
+  const FAIRY_B = (() => {
+    const N = pkNoise(137);
+    const CAP = pkBlob(0, -36, 9, 0.1, 3, 26), TALL = pkBlob(-28, -66, 4.6, 0.08, 5, 18);
+    const STUMP = { x: 30, z: -64, r: 7.5 };
+    const CUP = { x: 30, z: -24, r: 5.4 };
+    const ground = (x, z) => {
+      let h = 0.4 + 0.3 * N.fbm(x / 14, z / 14, 2);
+      const ds = Math.hypot(x - STUMP.x, z - STUMP.z);
+      if (ds < STUMP.r) h = 5.2 + 0.3 * N.fbm(x / 3, z / 3, 2);
+      const dc = Math.hypot(x - CUP.x, z - CUP.z);
+      if (dc > CUP.r - 1.2 && dc < CUP.r) h = 2.4;
+      return h;
+    };
+    // fungus steps round the Great Toadstool, then leaves up to the tallest one
+    const spiral = [], leaves = [];
+    for (let k = 0; k < 16; k++) { const a = Math.PI * 0.42 + k * 0.2, r = 10.1; spiral.push([+(Math.cos(a) * r).toFixed(2), +(-36 + Math.sin(a) * r).toFixed(2), +(0.75 + k * 0.2).toFixed(2)]); }
+    { const [sx, sz] = spiral[15], tx = -24.6, tz = -63, n = 17; for (let k = 1; k <= n; k++) { const t = k / n; leaves.push([+(sx + (tx - sx) * t).toFixed(2), +(sz + (tz - sz) * t).toFixed(2), +(3.95 + 3.3 * t).toFixed(2)]); } }
+    const step = (x, z, h, kind) => ({ kind, rect: WR(x - 1.1, z - 1.1, x + 1.1, z + 1.1), h });
+    const plan = {
+      id: 'b', loc: 'fairy', seed: 139, mapVer: 1, gateW: 2.6,
+      X0: -60, X1: 54, Z0: -96, Z1: 23,
+      outline: [[-4, 19], [-24, 19], [-52, 2], [-56, -46], [-44, -90], [10, -94], [48, -80], [52, -30], [42, 6], [20, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => { const ds = Math.hypot(x - STUMP.x, z - STUMP.z), dc = Math.hypot(x - CUP.x, z - CUP.z); return ds < STUMP.r || (dc > CUP.r - 1.2 && dc < CUP.r); },
+      plateaus: [{ id: 'cap', poly: CAP, h: 4.0, rim: 1, top: 0.2, cliff: CAP.map((_, k) => k), face: ['#e8d9c8', '#dccbb8'] }, { id: 'tall', poly: TALL, h: 7.4, rim: 1, top: 0.1, cliff: TALL.map((_, k) => k), face: ['#e8d9c8', '#dccbb8'] }],
+      lakes: [{ id: 'tea', c: [CUP.x, CUP.z, CUP.r - 1.2], level: 1.9, look: 'tea', steepBanks: true }],
+      creeks: [{ pts: [[-56, -20], [-40, -14], [-20, -12], [-6, -16], [10, -14], [30, -8], [52, -12]], w: 3, top: 0.2, bottom: -0.2 }],
+      paths: [{ id: 'loop', pts: [[0, 18], [2, 4], [8, -10], [14, -22], [16, -40], [18, -54], [6, -58], [-12, -60], [-24, -46], [-18, -24], [-8, -10], [-2, 4], [0, 18]], closed: true, w: 2.0, kind: 'petal', edge: false }],
+      decks: [{ kind: 'bridge', rect: WR(6.6, -15.5, 9.4, -9.5), axis: 'z', h: 0.75 }, { kind: 'bridge', rect: WR(-9.6, -16, -6.8, -9.5), axis: 'z', h: 0.75 }]
+        .concat(spiral.map(([x, z, h]) => step(x, z, h, 'float'))).concat(leaves.map(([x, z, h]) => step(x, z, h, 'float'))),
+      tunnels: [{ id: 'fairygrotto', pts: [[22, -63], [26, -63.5], [29, -64]], w: 2.6, floors: [0.5, 0.5, 0.5], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: 31, z: -64.5, r: 3.2, floor: 0.5, wob: 0.15 }] }],
+      startCell: [0, 17],
+    };
+    const STEPS = plan.decks.filter((d) => d.kind === 'float');
+    plan.kindAt = (x, z) => (STEPS.some((d) => inRect(d.rect, x, z)) ? 'fungus' : undefined);
+    plan.marks = [[0, -36, 'cap'], [-28, -66, 'tall'], [31, -64.5, 'stump'], [CUP.x, CUP.z, 'cup'], [spiral[0][0], spiral[0][1], 'spiral0']];
+    Object.assign(plan, { CAP, TALL, STUMP, CUP, spiral, leaves });
+    return plan;
+  })();
+
+  // ---------- Fairy Realm: the look and the things in it ----------
+  const FAIRY_GLOW = new THREE.MeshLambertMaterial({ color: '#c9f7ff', emissive: '#7de3ff', emissiveIntensity: 0.8 });
+  const FAIRY_THEME = {
+    grass: ['#a5e2b6', '#9edcb0', '#ace6bc'], outside: '#fbefff', outsideB: '#f6e4ff', outerH: -7.6, margin: 30,
+    side: '#b39ddb', rock: '#b39ddb', stair: '#e6d3f5', stairSide: '#cbb5e6', face: ['#b39ddb', '#a78fd0'], earth: '#a98cc9', deepSide: '#9c80c4', lift: 0.015,
+    kinds: { petal: ['#f3e0fb', '#ead3f6', '#f8e9fd'], gravelEdge: ['#b9ecc8', '#b2e6c1', '#c0f0ce'], dirtEdge: ['#b9ecc8', '#b2e6c1', '#c0f0ce'] },
+    crag: (x, z, hh, j) => (j < 0.4 ? '#c7b3e8' : j < 0.75 ? '#bba5e0' : '#d4c3f0'),
+    cragSide: (x, z) => (hash2(x, z) < 0.5 ? '#a98cc9' : '#9c80c4'),
+    edge: 'none', voidFloor: -7.4,
+    waterLooks: { glow: { mat: FAIRY_GLOW, cols: ['#f3d9ff', '#e6c7ff', '#d9b5ff'] } },
+    gate: (K) => { for (const sx of [-1, 1]) { const x = sx * 2.4, y = K.gy(x, 18.6); K.box(0.4, 2.8, 0.4, M.crystal, x, y + 1.4, 19.2); K.solid(x - 0.3, 18.9, x + 0.3, 19.5); } K.box(5.2, 0.34, 0.4, M.crystal, 0, K.gy(0, 18.6) + 2.9, 19.2); const sp = textSprite('🏠 Home', 0.62); sp.position.set(0, K.gy(0, 18) + 3.5, 19.4); K.root.add(sp); },
+    tuftLooks: { fairy: { n: 2, p: 0.55, h: [0.12, 0.14], cols: ['#b5ecc4', '#a8e3b8', '#c2f2cf'], fl: 0.3, flc: ['#f48fb1', '#ce93d8', '#80deea', '#fff59d', '#ffffff'] } },
+    beyond: (K, FAR) => {
+      const r = K.r;
+      // a sea of cloud far below, and little islands drifting in the distance
+      for (let k = 0; k < 220; k++) { const a = r() * Math.PI * 2, d = 20 + r() * 200, x = Math.cos(a) * d, z = -36 + Math.sin(a) * d * 0.9, w = 6 + r() * 14; FAR.push([x, -7.9 + r() * 1.2, z, w, 1.2 + r() * 1.4, w * (0.6 + r() * 0.5), ['#ffffff', '#fdf3ff', '#f7e6ff', '#ffeef8'][k % 4]]); }
+      for (let k = 0; k < 14; k++) { const a = r() * Math.PI * 2, d = 70 + r() * 90, x = Math.cos(a) * d, z = -36 + Math.sin(a) * d, y = 4 + r() * 22, w = 4 + r() * 6; FAR.push([x, y, z, w, 1.4, w, '#a5e2b6']); FAR.push([x, y - 1.6, z, w * 0.7, 1.8, w * 0.7, '#b39ddb']); FAR.push([x, y - 3.2, z, w * 0.35, 1.6, w * 0.35, '#9c80c4']); if (r() < 0.7) { FAR.push([x, y + 1.6, z, 0.4, 1.8, 0.4, '#fff8e1']); FAR.push([x, y + 2.8, z, 2.2, 0.8, 2.2, ['#e53935', '#9575cd', '#f48fb1'][k % 3]]); } }
+    },
+  };
+  // under every island: roots and rocks hanging down into the cloud
+  function isleUndersides(K, isles) {
+    for (const I of isles) {
+      const xs = I.p.map((p) => p[0]), zs = I.p.map((p) => p[1]), cx = xs.reduce((a, b) => a + b, 0) / xs.length, cz = zs.reduce((a, b) => a + b, 0) / zs.length;
+      const R = Math.max(...xs) - cx;
+      for (let k = 0; k < 4; k++) { const w = R * (1.5 - k * 0.32); K.sb(cx, -7.4 - 0.9 - k * 1.6, cz, w, 1.6, w, k % 2 ? '#9c80c4' : '#a98cc9'); }
+      for (let k = 0; k < 8; k++) { const a = K.r() * Math.PI * 2, d = K.r() * R * 0.8, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d, L = 1 + K.r() * 3; K.sb(x, -7.4 - 6.5 - L / 2, z, 0.5, L, 0.5, '#8a6fb5'); }
+    }
+  }
+  function fairyShroom(K, x, z, s, red = true) { const y = K.gy(x, z); K.sb(x, y + 0.7 * s, z, 0.4 * s, 1.4 * s, 0.4 * s, '#fff8e1'); K.sb(x, y + 1.55 * s, z, 1.6 * s, 0.5 * s, 1.6 * s, red ? '#e53935' : '#9575cd'); K.sb(x, y + 1.9 * s, z, 1.1 * s, 0.3 * s, 1.1 * s, red ? '#e53935' : '#9575cd'); for (const [dx, dz] of [[0.4, 0.3], [-0.3, 0.5], [0.1, -0.5]]) K.sb(x + dx * s, y + 2.06 * s, z + dz * s, 0.18 * s, 0.06, 0.18 * s, '#ffffff'); K.round(x, z, 0.35 * s + 0.1); }
+  // the orb and the four stone dogs round it (the puzzle in game.js)
+  function orbAndStatues(K, q, ox, oz) {
+    const y = K.gy(ox, oz);
+    K.sb(ox, y + 0.025, oz, 7.4, 0.05, 7.4, '#d9c8ef');
+    K.sb(ox, y + 0.45, oz, 0.8, 0.9, 0.8, '#e0e0e0');
+    const orb = box(K.root, 0.6, 0.6, 0.6, M.orb, ox, y + 1.4, oz); orb.userData.noBake = true;
+    K.round(ox, oz, 0.6);
+    q.orb = { mesh: orb, pos: new V3(ox, y, oz), y };
+    const stone = new THREE.MeshLambertMaterial({ color: '#b8b8c2' });
+    [[0, -3.6, 0], [3.6, 0, 3], [0, 3.6, 2], [-3.6, 0, 1]].forEach(([dx, dz, target]) => {
+      const p = pivot(K.root, ox + dx, y, oz + dz); p.userData.noBake = true;
+      box(p, 0.9, 0.5, 0.9, '#d6d6de', 0, 0.25, 0);
+      const s2 = pivot(p, 0, 0.5, 0), d = buildDog('husky', 'grey');
+      d.root.traverse((m) => { if (m.isMesh) m.material = stone; }); d.patches.forEach((pt) => { pt.visible = false; }); d.root.scale.setScalar(1.3); s2.add(d.root);
+      K.round(ox + dx, oz + dz, 0.6);
+      q.statues.push({ group: s2, pos: new V3(ox + dx, y, oz + dz), rot: 0, target, turn: 0 });
+    });
+  }
+  function fairyFloaters(K, q, cx, cz, cy, rad) {
+    ['bone', 'duck', 'donut', 'bouncy', 'rope'].forEach((t, k) => {
+      const g = buildToy(t); g.scale.setScalar(1.5);
+      const glow = emojiSprite('✨', 0.4); glow.position.y = 0.35; g.add(glow);
+      const a = (k / 5) * Math.PI * 2; g.position.set(cx + Math.sin(a) * rad, cy + 1.3, cz + Math.cos(a) * rad); K.root.add(g);
+      q.floaters.push({ g, a, rad: rad + K.r() * 1.5, sp: 0.08 + K.r() * 0.06, ph: K.r() * 6, away: 0, cx, cz, cy });
+    });
+  }
+  function fairyAnimals(K, q, list) {
+    list.forEach(([kind, x, z, rot], k) => {
+      const g = buildCritter(kind); g.position.set(x, K.gy(x, z), z); g.rotation.y = rot; K.root.add(g);
+      const bubble = textSprite('…', 0.36); bubble.position.set(0, kind === 'deer' ? 1.5 : 0.9, 0); bubble.visible = false; g.add(bubble);
+      K.round(x, z, 0.35);
+      q.animals.push({ g, kind, bubble, t: 0, line: k });
+    });
+  }
+  function fairyMotes(K, q) {
+    const N2 = 70, mm = new THREE.InstancedMesh(geo(0.06, 0.06, 0.06), M.firefly, N2), data = [];
+    for (let k = 0; k < N2; k++) data.push([(K.r() * 2 - 1) * 14, 0.3 + K.r() * 2.2, (K.r() * 2 - 1) * 14, K.r() * 6]);
+    mm.frustumCulled = false; mm.userData.noBake = true; K.root.add(mm);
+    q.motes = { mesh: mm, data };
+  }
+  function fairyRing(K, cx, cz) { const y = K.gy(cx, cz); for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2, x = cx + Math.sin(a) * 1.6, z = cz + Math.cos(a) * 1.6; K.sb(x, y + 0.11, z, 0.1, 0.22, 0.1, '#fff8e1'); K.sb(x, y + 0.26, z, 0.3, 0.1, 0.3, k % 2 ? '#e53935' : '#9575cd'); } const o = box(K.root, 0.3, 0.3, 0.3, M.orb, cx, y + 1.4, cz); o.userData.noBake = true; K.anims.push((t) => { o.position.y = y + 1.4 + Math.sin(t * 1.5) * 0.15; }); }
+  function fairyDressA(K, P) {
+    const q = { statues: [], orb: null, floaters: [], animals: [], motes: null }, L = K.L;
+    isleUndersides(K, P.ISLES);
+    orbAndStatues(K, q, 0, -36);
+    fairyFloaters(K, q, 0, -36, K.gy(0, -36), 7.5);
+    fairyMotes(K, q);
+    const vendors = [wStall(K, 'fairyshop', 31, -36, Math.PI, { counter: '#f8bbd0', wall: '#ce93d8', awning: '#80deea', top: '#fff', shirt: '#81c784', hair: '#fff59d', goods: ['🦋', '🪄', '🧚'] })];
+    const water = (() => { const x = -4, z = 10, y = K.gy(x, z); K.sb(x, y + 0.3, z, 0.7, 0.6, 0.7, '#e1bee7'); K.box(0.55, 0.05, 0.55, M.orb, x, y + 0.62, z); K.sb(x, y + 0.05, z + 0.65, 0.44, 0.1, 0.44, '#ce93d8'); K.box(0.32, 0.03, 0.32, M.water, x, y + 0.1, z + 0.65); const d = emojiSprite('💧', 0.45); d.position.set(x, y + 1.6, z); K.root.add(d); K.round(x, z, 0.45); return { pos: new V3(x, 0, z), bowl: new V3(x, 0, z + 0.65), taken: null }; })();
+    fairyAnimals(K, q, [['deer', 6, 6, -0.6], ['bunny', -30, -26, 1], ['fox', -38, -34, 0.6], ['hedgehog', -21, -78, 2.4]]);
+    // the grove: giant mushrooms round the glowing pond
+    for (const [x, z, s, red] of [[-27, -24, 1.4, true], [-38, -38, 1.7, false], [-28, -38, 1.1, true], [-41, -27, 1.2, true], [-33, -20, 0.9, false]]) if (K.T.inside(x, z) && L.water(x, z) === null) fairyShroom(K, x, z, s, red);
+    // the falls: a curtain pouring off the island's west edge into the clouds, and one falling up from its east edge
+    K.waterfall(-35.6, -70, 5.2, -7.4, 2.6, 'z');
+    { const g = pivot(K.root); g.userData.noBake = true; const drops = []; for (let k = 0; k < 26; k++) drops.push({ m: box(g, 0.14, 0.22, 0.14, k % 3 ? '#cfeeff' : '#f3d9ff', 0, 0, 0), o: K.r(), s: (K.r() - 0.5) * 2 }); K.anims.push((t) => drops.forEach((d) => { const f = (t * 0.6 + d.o) % 1; d.m.position.set(-17.4, -7 + f * 18, -66 + d.s); })); }
+    const FG = L.tunnels.find((t) => t.id === 'fairygrotto');
+    if (FG) { K.tunnelDressing('fairygrotto', { every: 4, crystals: true }); K.below(() => { for (const [x, z] of [[-26, -74.5], [-24, -72.6], [-26.4, -72.4]]) K.crystals(x, z, 0.8, 5, '#f8bbd0'); wSpot(K, -25.2, -73.4, 'hidden:fairygrotto', spotLooks.flowers, 0); }); }
+    // the floating stones up to the ring isle: rocks hanging in the air under each step
+    P.decks.filter((d) => d.kind === 'float').forEach((d, k) => { const x = (d.rect.x0 + d.rect.x1) / 2, z = (d.rect.z0 + d.rect.z1) / 2; K.sb(x, d.h - 0.2, z, 1.9, 0.4, 2.0, k % 2 ? '#c7b3e8' : '#d4c3f0'); K.sb(x, d.h - 0.7, z, 1.2, 0.6, 1.2, '#a98cc9'); K.box(0.3, 0.7, 0.3, FAIRY_GLOW, x, d.h - 1.3, z); });
+    // the ring isle
+    fairyRing(K, 10, -76.5);
+    wSpot(K, 11.6, -75, 'hidden:ring', (g) => { box(g, 0.5, 0.35, 0.5, '#e1bee7', 0, 0.17, 0); box(g, 0.25, 0.25, 0.25, M.orb, 0.05, 0.45, 0); }, 0.3);
+    // flowers and candy trees
+    for (const [x, z] of [[-8, 4], [9, -2], [-9, -42], [9, -30], [28, -30], [-22, -76], [6, -79]]) if (K.T.inside(x, z) && L.water(x, z) === null && !L.crag(x, z)) { const y = K.gy(x, z); K.sb(x, y + 0.6, z, 0.25, 1.2, 0.25, '#f8bbd0'); K.sb(x, y + 1.6, z, 1.4, 1.0, 1.4, ['#f48fb1', '#ce93d8', '#80deea'][Math.floor(K.r() * 3)]); K.round(x, z, 0.3); }
+    K.butterflies([[0, 8, 4], [-32, -30, 5], [0, -36, 4], [-26, -70, 3]]);
+    for (const [x, z, look] of [[6, 12, 'flowers'], [-8, -30, 'flowers'], [10, -42, 'flowers'], [34, -32, 'flowers'], [-38, -30, 'flowers'], [-30, -66, 'flowers'], [-6, 2, 'flowers']]) if (K.T.inside(x, z) && L.water(x, z) === null && !L.crag(x, z) && !L.kind(x, z)) wSpot(K, x, z, 'sniff', look, 0);
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#f3dcff', hemi: 0.95, sun: 0.45, noWeather: true, fogColor: '#f3dcff' } } };
+  }
+  FAIRY_A.theme = FAIRY_THEME;
+  FAIRY_A.dress = (K) => fairyDressA(K, FAIRY_A);
+  FAIRY_A.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'fairy');
+  FAIRY_A.loopPath = 0;
+  FAIRY_A.range = { idle: 0, perUnit: 0 };
+  FAIRY_A.spawn = [0, 16];
+  FAIRY_A.secrets = [
+    { id: 'ring', name: 'The fairy ring', rects: [WR(6, -80.5, 14, -72.5)], high: true, hint: 'The highest isle floats on its own. Some say stones in the air lead up to it, if you dare to step on them.' },
+    { id: 'fairygrotto', name: 'The glowing grotto', rects: [WR(-28, -76.5, -22, -70.5)], under: true, high: true, hint: 'The Falls Isle has a rocky hill on it that glows at night, as if something inside were awake.' },
+  ];
+  FAIRY_A.meet = [['the orb', 0, -31], ['the giant mushrooms', -30, -30], ['the Falls Isle', -24, -64], ['the fairy shop', 28, -33]];
+  FAIRY_A.lookout = WR(4, -82, 16, -70);
+  FAIRY_A.trickSpots = [];
+  const FAIRY_TEA = new THREE.MeshLambertMaterial({ color: '#d9a066', emissive: '#7a4a1a', emissiveIntensity: 0.25 });
+  FAIRY_THEME.waterLooks.tea = { mat: FAIRY_TEA, cols: ['#e8b27a', '#e0a96f', '#d9a066'] };
+  FAIRY_THEME.kinds.fungus = ['#f2e3c8', '#ead8ba', '#f6ead4'];
+  // a blade of grass taller than a house
+  function giantBlade(K, x, z, h, lean) { const y = K.gy(x, z), n = Math.ceil(h / 0.8); for (let k = 0; k < n; k++) { const t = k / n; K.sb(x + lean[0] * t * t * 2, y + 0.4 + k * 0.8, z + lean[1] * t * t * 2, 0.5 * (1 - t * 0.5), 0.82, 0.22, k % 2 ? '#7fcf8e' : '#74c584'); } K.round(x, z, 0.3); }
+  function giantFlower(K, x, z, h, col) { const y = K.gy(x, z); K.sb(x, y + h / 2, z, 0.45, h, 0.45, '#5aa650'); K.sb(x + 0.6, y + h * 0.45, z, 1.4, 0.12, 0.6, '#6cb85a'); for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; K.sb(x + Math.cos(a) * 1.1, y + h + 0.1, z + Math.sin(a) * 1.1, 1.3, 0.24, 1.3, col); } K.sb(x, y + h + 0.3, z, 1.0, 0.4, 1.0, '#ffd54f'); K.round(x, z, 0.35); }
+  function teacup(K, C) { const y = K.gy(C.x, C.z + C.r + 2); K.sb(C.x, y + 0.08, C.z, C.r * 2 + 3, 0.16, C.r * 2 + 3, '#f5f5f5'); for (let k = 0; k < 40; k++) { const a = (k / 40) * Math.PI * 2; K.sb(C.x + Math.cos(a) * (C.r + 1.6), y + 0.22, C.z + Math.sin(a) * (C.r + 1.6), 0.9, 0.16, 0.9, k % 4 ? '#f5f5f5' : '#90caf9'); } for (let k = 0; k < 6; k++) K.sb(C.x + C.r + 0.5 + Math.sin((k / 5) * Math.PI) * 1.4, y + 0.6 + k * 0.32, C.z, 0.5, 0.36, 0.5, '#f5f5f5'); }
+  function pumpkinHouse(K, x, z) { const y = K.gy(x, z); for (let k = 0; k < 5; k++) K.sb(x, y + 0.5 + k * 0.7, z, 5 - Math.abs(k - 2) * 0.8, 0.7, 5 - Math.abs(k - 2) * 0.8, k % 2 ? '#ff9800' : '#fb8c00'); K.sb(x, y + 4.0, z, 0.5, 1.0, 0.5, '#6d4c33'); K.sb(x, y + 1.0, z + 2.52, 1.0, 1.6, 0.06, '#5d4037'); K.box(0.7, 0.6, 0.06, M.window, x + 1.4, y + 2.0, z + 2.3); K.solid(x - 2.6, z - 2.6, x + 2.6, z + 2.6); K.taken.push([x, z, 4]); }
+  function fairyDressB(K, P) {
+    const q = { statues: [], orb: null, floaters: [], animals: [], motes: null }, L = K.L, { STUMP, CUP } = P;
+    orbAndStatues(K, q, 0, -36);
+    fairyFloaters(K, q, 0, -36, 4, 6.5);
+    fairyMotes(K, q);
+    pumpkinHouse(K, 15, 6);
+    const vendors = [wStall(K, 'fairyshop', 10.5, 9, -Math.PI / 2, { counter: '#f8bbd0', wall: '#ce93d8', awning: '#80deea', top: '#fff', shirt: '#81c784', hair: '#fff59d', goods: ['🦋', '🪄', '🧚'] })];
+    const water = (() => { const x = CUP.x - 1, z = CUP.z + CUP.r + 2.6, y = K.gy(x, z); K.sb(x, y + 0.2, z, 0.6, 0.4, 0.6, '#f5f5f5'); K.box(0.46, 0.04, 0.46, FAIRY_TEA, x, y + 0.41, z); const d = emojiSprite('🍵', 0.45); d.position.set(x, y + 1.4, z); K.root.add(d); K.round(x, z, 0.4); return { pos: new V3(x, 0, z), bowl: new V3(x, 0, z + 0.65), taken: null }; })();
+    teacup(K, CUP);
+    // the cap of the Great Toadstool and the tallest toadstool: white spots on top
+    for (const [cx, cz, R, n] of [[0, -36, 8, 10], [-28, -66, 3.8, 4]]) for (let k = 0; k < n; k++) { const a = K.r() * Math.PI * 2, d = K.r() * R, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d; K.sb(x, K.gy(x, z) + 0.03, z, 1.0, 0.06, 1.0, '#ffffff'); }
+    // the stems under the caps (the caps hang out over them)
+    for (const [cx, cz, h, w] of [[0, -36, 4, 6], [-28, -66, 7.2, 3]]) { /* the stem is drawn by the cliff faces */ void cx; void cz; void h; void w; }
+    // the old stump: bark rings, and the grotto inside
+    for (let k = 0; k < 36; k++) { const a = (k / 36) * Math.PI * 2, x = STUMP.x + Math.cos(a) * (STUMP.r + 0.1), z = STUMP.z + Math.sin(a) * (STUMP.r + 0.1); if (Math.abs(Math.sin(a) + 0.05) < 0.3 && Math.cos(a) < 0) continue; K.sb(x, K.gy(x, z) + 1.6, z, 0.7, 3.2, 0.7, k % 2 ? '#6d4c33' : '#7a5638'); }
+    for (let r2 = 1.5; r2 < STUMP.r; r2 += 1.6) for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2, x = STUMP.x + Math.cos(a) * r2, z = STUMP.z + Math.sin(a) * r2; K.sb(x, 5.25, z, 0.5, 0.04, 0.5, '#c9a074'); }
+    if (L.tunnels.find((t) => t.id === 'fairygrotto')) { K.tunnelDressing('fairygrotto', { every: 4, crystals: true }); K.below(() => { for (const [x, z, c] of [[32.6, -65.8, '#f8bbd0'], [31, -62.6, '#80deea'], [33.2, -63.4, '#ce93d8']]) K.crystals(x, z, 0.9, 0.5, c); wSpot(K, 30.4, -64.8, 'hidden:fairygrotto', spotLooks.flowers, 0); }); }
+    // the ring on top of the tallest toadstool
+    fairyRing(K, -28, -66.4);
+    wSpot(K, -26.6, -65, 'hidden:ring', (g) => { box(g, 0.5, 0.35, 0.5, '#e1bee7', 0, 0.17, 0); box(g, 0.25, 0.25, 0.25, M.orb, 0.05, 0.45, 0); }, 0.3);
+    // a forest of giant grass and flowers
+    const placed = [];
+    for (let t = 0; t < 900 && placed.length < 70; t++) { const x = L.X0 + K.r() * (L.X1 - L.X0), z = L.Z0 + K.r() * (L.Z1 - L.Z0); if (!K.T.inside(x, z) || L.kind(x, z) || L.deck(x, z) || L.crag(x, z) || L.water(x, z) !== null || L.waterDist(x, z) < 2 || inPoly(P.CAP, x, z) || Math.hypot(x, z + 36) < 12.5 || Math.hypot(x + 28, z + 66) < 6 || K.near(x, z, 2) || placed.some(([a, b]) => Math.hypot(a - x, b - z) < 2.6) || (Math.abs(x) < 6 && z > 8)) continue; placed.push([x, z]); if (K.r() < 0.6) giantBlade(K, x, z, 4 + K.r() * 5, [(K.r() - 0.5) * 1.5, (K.r() - 0.5) * 1.5]); else giantFlower(K, x, z, 5 + K.r() * 4, ['#f48fb1', '#ce93d8', '#80deea', '#fff59d', '#ffffff'][Math.floor(K.r() * 5)]); K.taken.push([x, z, 2]); }
+    // a ladybird wandering on the grass, dew drops
+    { const lb = pivot(K.root); lb.userData.noBake = true; box(lb, 0.9, 0.5, 1.1, '#e53935', 0, 0.35, 0); box(lb, 0.5, 0.36, 0.4, '#212121', 0, 0.3, 0.65); for (const [a, b] of [[-0.25, -0.2], [0.25, 0.2], [0.2, -0.3]]) box(lb, 0.18, 0.06, 0.18, '#212121', a, 0.61, b); K.anims.push((t) => { const a = t * 0.15; lb.position.set(-30 + Math.cos(a) * 6, K.gy(-30 + Math.cos(a) * 6, -30 + Math.sin(a) * 6), -30 + Math.sin(a) * 6); lb.rotation.y = -a; }); }
+    const dew = new THREE.MeshLambertMaterial({ color: '#e1f5fe', transparent: true, opacity: 0.6 });
+    for (let k = 0; k < 10; k++) { const x = -40 + K.r() * 80, z = -80 + K.r() * 80; if (!K.T.inside(x, z) || L.kind(x, z) || L.crag(x, z) || L.water(x, z) !== null) continue; K.box(0.8, 0.7, 0.8, dew, x, K.gy(x, z) + 0.4, z); K.round(x, z, 0.4); }
+    fairyAnimals(K, q, [['bunny', -14, -20, 1], ['fox', 22, -40, -0.6], ['deer', -36, -40, 0.8], ['hedgehog', 12, -70, 2.4]]);
+    K.butterflies([[0, 0, 4], [-20, -40, 5], [20, -40, 4], [-28, -66, 2]]);
+    for (const [x, z, look] of [[-8, 6, 'flowers'], [8, -22, 'flowers'], [-20, -30, 'flowers'], [20, -50, 'flowers'], [-40, -60, 'flowers'], [4, -70, 'flowers'], [-46, -18, 'flowers']]) if (K.T.inside(x, z) && L.water(x, z) === null && !L.crag(x, z) && !L.kind(x, z) && !L.deck(x, z)) wSpot(K, x, z, 'sniff', look, 0);
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#f3dcff', hemi: 0.95, sun: 0.45, noWeather: true, fogColor: '#f3dcff' } } };
+  }
+  FAIRY_B.theme = Object.assign({}, FAIRY_THEME, { crag: (x, z, hh, j) => (Math.hypot(x - FAIRY_B.STUMP.x, z - FAIRY_B.STUMP.z) < FAIRY_B.STUMP.r + 0.5 ? (j < 0.5 ? '#c9a074' : '#bf966a') : (j < 0.5 ? '#f5f5f5' : '#eef2f6')), cragSide: (x, z) => (Math.hypot(x - FAIRY_B.STUMP.x, z - FAIRY_B.STUMP.z) < FAIRY_B.STUMP.r + 0.5 ? (hash2(x, z) < 0.5 ? '#6d4c33' : '#7a5638') : '#e8edf2'), outerH: 0, outside: '#9edcb0', outsideB: '#a5e2b6', edge: 'hedge', beyond: (K, FAR, outside) => { for (let k = 0; k < 160; k++) { const x = K.L.X0 - 30 + K.r() * (K.L.X1 - K.L.X0 + 60), z = K.L.Z0 - 30 + K.r() * (K.L.Z1 - K.L.Z0 + 60); if (!outside(x, z, 2)) continue; const h = 6 + K.r() * 8; FAR.push([x, h / 2, z, 0.5, h, 0.5, '#5aa650']); FAR.push([x, h + 0.2, z, 3, 0.4, 3, ['#f48fb1', '#ce93d8', '#80deea', '#fff59d'][k % 4]]); } } });
+  FAIRY_B.dress = (K) => fairyDressB(K, FAIRY_B);
+  FAIRY_B.tint = (x, z, hh) => (inPoly(FAIRY_B.CAP, x, z) ? ['#e53935', '#dd3530', '#ea4040'] : inPoly(FAIRY_B.TALL, x, z) ? ['#9575cd', '#8d6dc6', '#9d7dd4'] : Math.hypot(x - FAIRY_B.STUMP.x, z - FAIRY_B.STUMP.z) < FAIRY_B.STUMP.r ? ['#c9a074', '#c0976c', '#d2a97c'] : null);
+  FAIRY_B.tufts = (x, z, hh, zone, n, cr) => (cr || inPoly(FAIRY_B.CAP, x, z) || inPoly(FAIRY_B.TALL, x, z) ? 'none' : 'fairy');
+  FAIRY_B.loopPath = 0;
+  FAIRY_B.range = { idle: 0, perUnit: 0 };
+  FAIRY_B.spawn = [0, 16];
+  FAIRY_B.secrets = [
+    { id: 'ring', name: 'The fairy ring', rects: [WR(-32, -70, -24, -62)], high: true, hint: 'From the cap of the Great Toadstool, leaves lead up to the tallest toadstool of all. Fairies dance on top.' },
+    { id: 'fairygrotto', name: 'The glowing grotto', rects: [WR(27, -68, 35, -61)], under: true, hint: 'The old stump east of the teacup is hollow. It glows at night, as if something inside were awake.' },
+  ];
+  FAIRY_B.meet = [['the teacup', CUP_MEET(FAIRY_B), FAIRY_B.CUP.z + FAIRY_B.CUP.r + 3], ['the orb', 0, -30], ['the pumpkin house', 12, 10], ['the old stump', 20, -62]];
+  function CUP_MEET(P) { return P.CUP.x; }
+  FAIRY_B.lookout = WR(-32, -70, -24, -62);
+  FAIRY_B.trickSpots = [];
+
+  // ---------- Moon Base, plan A: "Crater Rim Base" ----------
+  // The base sits on the grey plain: domes joined by glass tubes, the antenna, the station. North yawns the great
+  // crater; a road zig-zags down its wall to the floor, where the old probe still blinks beside the central peak. West,
+  // a trench leads down into a skylight pit and on into the lava tube, still warm. The Earth hangs over the horizon.
+  const MOON_A = (() => {
+    const N = pkNoise(149);
+    const CR = { cx: 8, cz: -70, r0: 19, r1: 27, rim: 3.6, floor: -9 };
+    const bowl = (x, z) => { const d = Math.hypot(x - CR.cx, z - CR.cz); if (d <= CR.r0) return CR.floor; if (d <= CR.r1) return CR.floor + (CR.rim - CR.floor) * (d - CR.r0) / (CR.r1 - CR.r0); if (d <= CR.r1 + 7) return CR.rim - (CR.rim - 0.5) * (d - CR.r1) / 7; return null; };
+    const BW = { cx: CR.cx, cz: CR.cz, rAt: (h) => CR.r0 + ((h - CR.floor) / (CR.rim - CR.floor)) * (CR.r1 - CR.r0) };
+    const SB = wSwitchbacks(BW, CR.rim, [-4.3, -4.2, -4.1], Math.PI / 2 + 0.62, Math.PI / 2 - 0.62, 2.5);
+    const PIT = { x: -42, z: -34, r: 6.5 };
+    const ground = (x, z) => {
+      let h = 0.5 + 0.35 * N.fbm(x / 10, z / 10, 2);
+      const b = bowl(x, z);
+      if (b !== null) h = b + (Math.hypot(x - CR.cx, z - CR.cz) > CR.r0 ? 0.4 * N.fbm(x / 4, z / 4, 2) : 0.2 * N.fbm(x / 6, z / 6, 2));
+      const dp = Math.hypot(x - CR.cx - 1, z - CR.cz + 2); if (dp < 5) h = Math.max(h, CR.floor + 5 * (1 - dp / 5) * 1.4);          // the central peak
+      if (Math.hypot(x - PIT.x, z - PIT.z) < PIT.r) h = -4;
+      return h;
+    };
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    const plan = {
+      id: 'a', loc: 'moon', seed: 151, mapVer: 1, gateW: 3,
+      X0: -66, X1: 64, Z0: -110, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-58, 4], [-64, -40], [-56, -86], [-24, -106], [24, -108], [52, -92], [62, -56], [58, -10], [34, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => slope(x, z) > 0.62,
+      paths: [
+        { id: 'loop', pts: [[0, 18], [10, 6], [20, -10], [14, -30], [-4, -36], [-20, -24], [-24, -6], [-12, 8], [0, 18]], closed: true, w: 2.2, kind: 'track', flatten: false },
+        { id: 'down', pts: [[8, -38], [SB.pts[0][0], SB.pts[0][1]]].concat(SB.pts.slice(1)).concat([[CR.cx + 2, CR.cz + 12]]), hs: [0.8, CR.rim].concat(SB.hs.slice(1)).concat([CR.floor]), w: 2.2, kind: 'track' },
+        { id: 'trench', pts: [[-22, -20], [-30, -25], [-37, -30], [-40, -32.5]], hs: [0.6, -1.0, -3.0, -4], w: 2.0, kind: 'track', walls: 1.0, cut: 2 },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }, { rect: WR(-16, -22, 14, -4), h: 0.6, soft: 3 }],
+      tunnels: [{ id: 'lavatube', pts: [[-46, -36], [-52, -40], [-56, -46]], w: 2.8, floors: [-4, -4, -4], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 2, rooms: [{ x: -57, z: -49, r: 3, floor: -4, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[CR.cx, CR.cz + 12, 'crater floor'], [SB.pts[0][0], SB.pts[0][1], 'rim'], [PIT.x, PIT.z, 'pit'], [-57, -49, 'tube'], [0, -12, 'base']];
+    Object.assign(plan, { CR, PIT, SB });
+    return plan;
+  })();
+  // ---------- Moon Base, plan B: "Rille & Mons" ----------
+  // The base sits south of a winding rille, a canyon cut by lava long ago. A ramp cut into the south wall leads down to
+  // the canyon floor, where a lava tube opens in the far wall; a second ramp climbs out on the north side. Beyond rises Mons Pawsitus,
+  // a steep volcano: a road zig-zags up its flank to the rim, and down into the little crater at the very top, where
+  // the old probe landed. From up there you see the whole base, and the Earth.
+  const MOON_B = (() => {
+    const N = pkNoise(157);
+    const zc = (x) => -36 + 6 * Math.sin(x / 14);
+    const RL = { floor: -6, half: 4, wall: 6.2 };
+    const MONS = wCone(-8, -86, 24, 18, 0.5);
+    const CAL = { r: 4.2, floor: 13 };
+    const ground = (x, z) => {
+      let h = 0.5 + 0.35 * N.fbm(x / 10, z / 10, 2);
+      const d = Math.abs(z - zc(x));
+      if (d < RL.half) h = RL.floor + 0.2 * N.fbm(x / 5, z / 5, 2);
+      else if (d < RL.wall) h = Math.min(h, RL.floor + (0.5 - RL.floor) * (d - RL.half) / (RL.wall - RL.half));
+      const dm = Math.hypot(x - MONS.cx, z - MONS.cz);
+      if (dm < MONS.R) h = Math.max(h, MONS.h(x, z) + 0.5 * N.fbm(x / 4, z / 4, 2) * Math.min(1, (MONS.R - dm) / 4));
+      if (dm < CAL.r) h = CAL.floor + 0.15 * N.fbm(x / 3, z / 3, 2);
+      return h;
+    };
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    // terraced switchbacks: each leg keeps to its own ring round the cone, hairpins step in to the next ring,
+    // so there is always rock between one leg and the next
+    const SB = (() => {
+      const pts = [], hs = [], legs = 4, rise = 3.25, aA = Math.PI / 2 + 1.25, aB = Math.PI / 2 - 1.25;
+      let h = 1.2;
+      for (let L = 0; L < legs; L++) {
+        const R = MONS.rAt(h + rise / 2), from = L % 2 ? aB : aA, to = L % 2 ? aA : aB, n = Math.max(4, Math.round(Math.abs(to - from) * R / 2.5));
+        for (let k = 0; k <= n; k++) { const t = k / n, a = from + (to - from) * t; pts.push([+(MONS.cx + Math.cos(a) * R).toFixed(2), +(MONS.cz + Math.sin(a) * R).toFixed(2)]); hs.push(h + rise * t); }
+        h += rise;
+      }
+      return { pts, hs };
+    })();
+    const last = SB.pts[SB.pts.length - 1], hl = SB.hs[SB.hs.length - 1];
+    const toCal = [[last[0], last[1]], [MONS.cx + (last[0] - MONS.cx) * 0.62, MONS.cz + (last[1] - MONS.cz) * 0.62], [MONS.cx + (last[0] - MONS.cx) * 0.25, MONS.cz + (last[1] - MONS.cz) * 0.25]];
+    const BX = 12, bz = zc(BX);
+    const plan = {
+      id: 'b', loc: 'moon', seed: 159, mapVer: 1, gateW: 3,
+      X0: -62, X1: 62, Z0: -116, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-56, 2], [-60, -38], [-44, -80], [-30, -110], [12, -114], [30, -96], [58, -58], [60, -12], [34, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => slope(x, z) > 0.62,
+      paths: [
+        { id: 'loop', pts: [[0, 18], [12, 6], [16, -10], [4, -18], [-14, -16], [-20, -4], [-12, 10], [0, 18]], closed: true, w: 2.2, kind: 'track', flatten: false },
+
+        { id: 'ramp', pts: [[-24, -16], [-26, zc(-26) + 12], [-26, zc(-26) + 7], [-26, zc(-26) + 2]], hs: [0.6, 0.5, -2.5, -6], w: 2.0, kind: 'track', walls: 1.0, cut: 2 },
+        { id: 'floor', pts: [[-26, zc(-26)], [-12, zc(-12)], [2, zc(2)], [16, zc(16)], [30, zc(30)], [42, zc(42)]], hs: [-6, -6, -6, -6, -6, -6], w: 2.0, kind: 'track' },
+        { id: 'climb', pts: [[BX, bz - 2], [BX, bz - 7], [BX - 2, bz - 12], [BX - 4, bz - 16]], hs: [-6, -2.5, 0.4, 0.6], w: 2.0, kind: 'track', walls: 1.0, cut: 2 },
+        { id: 'tomons', pts: [[BX - 4, bz - 16], [6, -54], [-10, -59], [-26, -64], [-31, -72], [SB.pts[0][0], SB.pts[0][1]]], hs: [0.6, 0.6, 0.6, 0.7, 0.9, 1.2], w: 2.2, kind: 'track' },
+        { id: 'mons', pts: SB.pts, hs: SB.hs, w: 2.2, kind: 'track', walls: 0.9, cut: 1.4 },
+        { id: 'caldera', pts: toCal, hs: [hl, hl - 0.4, CAL.floor], w: 2.0, kind: 'track', walls: 1.0 },
+      ],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.6, soft: 4 }, { rect: WR(-12, -12, 12, 2), h: 0.6, soft: 3 }],
+      tunnels: [{ id: 'lavatube', pts: [[38, zc(38) - 2.5], [39, zc(38) - 8], [42, zc(38) - 14]], w: 2.8, floors: [-6, -4.8, -3.8], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 2, rooms: [{ x: 43.5, z: zc(38) - 17, r: 3, floor: -3.8, wob: 0.2 }] }],
+      startCell: [0, 17],
+    };
+    plan.marks = [[MONS.cx, MONS.cz, 'summit crater'], [BX, bz, 'bridge'], [-26, zc(-26), 'rille floor'], [43.5, zc(38) - 17, 'tube'], [0, -6, 'base'], [SB.pts[0][0], SB.pts[0][1], 'mons foot']];
+    Object.assign(plan, { MONS, CAL, RL, zc, SB, BX });
+    return plan;
+  })();
+
+  // ---------- Moon Base: the look and the things in it ----------
+  const MOON_EMBER = new THREE.MeshLambertMaterial({ color: '#ff7043', emissive: '#ff3d00', emissiveIntensity: 0.7 });
+  const MOON_THEME = {
+    grass: ['#8b8c92', '#85868c', '#909197'], outside: '#76777d', outsideB: '#7c7d83',
+    side: '#6f7076', rock: '#5f6066', stair: '#9a9ba1', stairSide: '#7a7b81', face: ['#6a6b71', '#636470'], earth: '#5f6066', deepSide: '#55565c', lift: 0.02,
+    kinds: { track: ['#a3a4aa', '#9c9da3', '#a8a9af'], gravelEdge: ['#94959b', '#8f9096', '#999aa0'], dirtEdge: ['#94959b', '#8f9096', '#999aa0'], cave: ['#4e4f55', '#4a4b51', '#55565c'] },
+    crag: (x, z, hh, j) => (j < 0.3 ? '#9a9ba1' : j < 0.65 ? '#93949a' : j < 0.9 ? '#a2a3a9' : '#aeafb5'),
+    cragSide: (x, z) => (hash2(x, z) < 0.5 ? '#6a6b71' : '#64656b'),
+    edge: 'rock', edgeCols: ['#7a7b81', '#74757b', '#83848a'], edgeOpts: { h: 1.2, v: 0.8 },
+    water: { deep: '#3a3b41', mid: '#3a3b41', shallow: '#3a3b41', creek: '#3a3b41', bed: '#3a3b41', bed2: '#3a3b41' },
+    shoreRocks: false, homeSign: '🚀 Home',
+    gate: (K) => {
+      for (const sx of [-1, 1]) { const x = sx * 2.4, y = K.gy(x, 18.6); K.sb(x, y + 1.3, 19.4, 0.6, 2.6, 0.6, '#cfd8dc'); K.sb(x, y + 2.0, 19.4, 0.7, 0.2, 0.7, '#ff7043'); K.solid(x - 0.35, 19.05, x + 0.35, 19.75); }
+      K.sb(0, K.gy(0, 18.6) + 2.75, 19.4, 5.6, 0.36, 0.6, '#b0bec5');
+      const sp = textSprite('🚀 Home', 0.6); sp.position.set(0, K.gy(0, 18) + 3.4, 19.6); K.root.add(sp);
+    },
+    tuftLooks: { pebbles: { n: 1, p: 0.1, h: [0.06, 0.06], w: 0.18, cols: ['#a2a3a9', '#7a7b81', '#b0b1b7'] } },
+    beyond: (K, FAR, outside) => {
+      // the grey plain goes on: rocks, and the rims of far craters
+      for (let k = 0; k < 220; k++) {
+        const x = K.L.X0 - 40 + K.r() * (K.L.X1 - K.L.X0 + 80), z = K.L.Z0 - 40 + K.r() * (K.L.Z1 - K.L.Z0 + 80);
+        if (!outside(x, z, 2)) continue;
+        const s = 0.6 + K.r() * 1.8; FAR.push([x, s / 2, z, s * 1.3, s, s, K.r() < 0.5 ? '#8f9096' : '#9a9ba1']);
+      }
+      for (const [cx, cz, R] of [[-95, -60, 18], [95, -30, 22], [70, -140, 26], [-80, -140, 20]]) for (let k = 0; k < 40; k++) { const a = (k / 40) * Math.PI * 2, x = cx + Math.cos(a) * R, z = cz + Math.sin(a) * R; if (outside(x, z, 3)) FAR.push([x, 1.2, z, 4.2, 2.4 + (k % 3) * 0.4, 4.2, k % 2 ? '#94959b' : '#8b8c92']); }
+    },
+  };
+  function moonDome(K, x, z, s) {
+    const y = K.gy(x, z);
+    [[3.2, 0.8], [2.8, 0.7], [2.2, 0.6], [1.4, 0.5]].forEach(([w, h], k) => K.sb(x, y + (0.4 + k * 0.7) * s, z, w * s, h * s, w * s, k % 2 ? '#eceff1' : '#cfd8dc'));
+    K.box(0.8 * s, 0.6 * s, 0.1, M.window, x, y + 0.5 * s, z + 1.62 * s);
+    K.box(0.3 * s, 0.3 * s, 0.3 * s, M.bulbs[0], x, y + 3.0 * s, z);
+    K.solid(x - 1.6 * s, z - 1.6 * s, x + 1.6 * s, z + 1.6 * s); K.taken.push([x, z, 2.2 * s]);
+  }
+  // a glass walkway between two domes (on legs, dogs can't get under: it's solid)
+  function moonTube(K, x0, x1, z) { const y = K.gy((x0 + x1) / 2, z); K.sb((x0 + x1) / 2, y + 0.45, z, x1 - x0, 0.9, 1.0, '#b0bec5'); K.box(x1 - x0 - 0.2, 0.3, 1.02, M.window, (x0 + x1) / 2, y + 0.55, z); K.solid(x0, z - 0.5, x1, z + 0.5); }
+  function moonAntenna(K, x, z) { const y = K.gy(x, z); K.sb(x, y + 1.5, z, 0.3, 3, 0.3, '#90a4ae'); const d = new THREE.Mesh(geo(2.2, 0.2, 2.2), mat('#eceff1')); d.position.set(x, y + 3.2, z); d.rotation.x = 0.5; K.root.add(d); K.box(0.16, 0.16, 0.16, M.bulbs[0], x, y + 3.6, z - 0.3); K.round(x, z, 0.5); }
+  function moonFlag(K, x, z, col = '#8a5cf6') { const y = K.gy(x, z); K.sb(x, y + 1, z, 0.08, 2, 0.08, '#eeeeee'); K.sb(x + 0.55, y + 1.65, z, 1.0, 0.65, 0.04, '#ffffff'); K.sb(x + 0.55, y + 1.58, z, 0.28, 0.24, 0.05, col); for (const [dx, dy] of [[-0.18, 0.18], [0, 0.24], [0.18, 0.18]]) K.sb(x + 0.55 + dx, y + 1.58 + dy, z, 0.09, 0.09, 0.05, col); K.round(x, z, 0.2); }
+  function moonRocket(K, x, z) { const y = K.gy(x, z), g = pivot(K.root, x, y, z); g.userData.noBake = true; box(g, 0.9, 2.6, 0.9, '#fafafa', 0, 1.6, 0); box(g, 0.7, 0.6, 0.7, '#e53935', 0, 3.2, 0); box(g, 0.4, 0.4, 0.4, '#e53935', 0, 3.7, 0); box(g, 0.3, 0.3, 0.06, M.window, 0, 2.2, 0.46); for (const [a, b] of [[0.55, 0], [-0.55, 0], [0, 0.55], [0, -0.55]]) box(g, Math.abs(a) ? 0.25 : 0.1, 0.8, Math.abs(b) ? 0.25 : 0.1, '#e53935', a, 0.6, b); K.round(x, z, 0.9); K.taken.push([x, z, 1.6]); }
+  function moonProbe(K, x, z, rot) { const y = K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot; box(g, 1.2, 0.8, 1.2, '#cfd8dc', 0, 0.5, 0); box(g, 0.9, 0.3, 0.9, '#ffca28', 0, 1.05, 0); box(g, 2.6, 0.06, 0.8, '#3949ab', 0, 0.75, 0); for (const [a, b] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) box(g, 0.08, 0.5, 0.08, '#90a4ae', a, 0.12, b); box(g, 0.05, 0.9, 0.05, '#eceff1', 0.3, 1.6, 0); const bl = box(g, 0.2, 0.2, 0.2, M.bulbs[0], 0.3, 2.05, 0); K.anims.push((t) => { bl.visible = Math.sin(t * 3) > -0.2; }); K.round(x, z, 0.9); }
+  function moonBoulder(K, x, z, s = 1) { const y = K.gy(x, z); K.sb(x, y + 0.3 * s, z, 1.1 * s, 0.6 * s, 0.9 * s, '#9e9ea6'); K.sb(x + 0.1 * s, y + 0.7 * s, z, 0.6 * s, 0.35 * s, 0.6 * s, '#b0b0b8'); K.round(x, z, 0.55 * s); }
+  // dig spots in little craters: one hides a space capsule on every walk (game.js)
+  function moonCraters(K, q, list) {
+    const L = K.L;
+    for (const [x, z] of list) {
+      if (!K.T.inside(x, z) || L.kind(x, z) || L.crag(x, z) || L.deck(x, z) || K.near(x, z, 1.4)) continue;
+      const s = wSpot(K, x, z, 'dig', (g) => { for (const [dx, dz, w, d] of [[0, -0.6, 1.4, 0.25], [0, 0.6, 1.4, 0.25], [-0.6, 0, 0.25, 1.0], [0.6, 0, 0.25, 1.0]]) box(g, w, 0.18, d, '#9fa0a6', dx, 0.09, dz); box(g, 1.0, 0.03, 1.0, '#5f6066', 0, 0.02, 0); }, 0);
+      const mark = emojiSprite('❌', 0.5); mark.position.set(0, 0.5, 0); mark.visible = false; s.group.add(mark); s.mark = mark;
+      q.craters.push(s);
+    }
+  }
+  function moonRover(K, q, path) {
+    const g = buildCritter('rover'); g.userData.noBake = true; g.position.set(path[0][0], K.gy(path[0][0], path[0][1]), path[0][1]); K.root.add(g);
+    q.rover = { g, t: 0, path, col: { x: path[0][0], z: path[0][1], r: 0.7 } };
+  }
+  function moonDents(K, n) { const L = K.L; let c = 0; for (let k = 0; k < n * 12 && c < n; k++) { const x = L.X0 + K.r() * (L.X1 - L.X0), z = L.Z0 + K.r() * (L.Z1 - L.Z0); if (!K.T.inside(x, z) || L.kind(x, z) || L.crag(x, z) || L.tunnel(x, z) || K.near(x, z, 1)) continue; const s = 0.6 + K.r() * 1.4; K.sb(x, K.gy(x, z) + 0.02, z, s, 0.04, s, '#7a7b81'); c++; } }
+  function moonTube2(K, id, room, hid) {
+    // a lava tube: dark rock, warm glowing cracks, a crystal or two, and something left behind at the end
+    if (!K.L.tunnels.find((t) => t.id === id)) return;
+    K.tunnelDressing(id, { every: 4, crystals: true });
+    K.below(() => {
+      for (const [dx, dz, w, d] of [[-1.2, 0.4, 0.15, 1.6], [1.0, -0.8, 0.15, 1.3], [0.2, 1.4, 1.1, 0.12], [-0.5, -1.6, 0.9, 0.12]]) K.box(w, 0.03, d, MOON_EMBER, room.x + dx, room.floor + 0.02, room.z + dz);
+      K.crystals(room.x - 1.6, room.z - 1.2, 0.8, room.floor, '#ffab91');
+      wSpot(K, room.x + 0.8, room.z + 0.6, 'hidden:' + hid, (g) => { box(g, 0.7, 0.6, 0.7, '#eceff1', 0, 0.3, 0); box(g, 0.72, 0.1, 0.72, '#ff7043', 0, 0.4, 0); }, 0.35, room.floor);
+    });
+  }
+  function moonBase(K, P, at) {
+    const [bx, bz] = at;
+    moonDome(K, bx - 6, bz - 2, 1.1); moonDome(K, bx + 5, bz - 2.5, 1.3); moonTube(K, bx - 4.2, bx + 2.9, bz - 2.2);
+    moonAntenna(K, bx + 11, bz + 4); moonFlag(K, bx - 11, bz + 4);
+    for (const [x, z] of [[bx - 1, bz + 3], [bx + 1.2, bz + 3.6]]) { const y = K.gy(x, z); K.sb(x, y + 0.3, z, 0.7, 0.6, 0.7, '#eceff1'); K.sb(x, y + 0.4, z, 0.72, 0.1, 0.72, '#ff7043'); K.round(x, z, 0.45); }
+    // solar panels in a row
+    for (let k = 0; k < 4; k++) { const x = bx - 9 + k * 2.4, z = bz - 7.5, y = K.gy(x, z); K.sb(x, y + 0.45, z, 0.12, 0.9, 0.12, '#90a4ae'); const p = new THREE.Mesh(geo(2.0, 0.08, 1.4), mat('#3949ab')); p.position.set(x, y + 1.0, z); p.rotation.x = -0.5; K.root.add(p); K.round(x, z, 0.3); }
+  }
+  // ---------- plan A: Crater Rim Base ----------
+  function moonDressA(K, P) {
+    const q = { craters: [], rover: null }, { CR, PIT, SB } = P;
+    moonBase(K, P, [0, -12]);
+    moonRocket(K, 7, 15);
+    const vendors = [wStall(K, 'station', 9, 6, -Math.PI / 2, { counter: '#eceff1', wall: '#90a4ae', awning: '#3949ab', top: '#ffffff', shirt: '#eceff1', hair: '#5d4037', goods: ['🧑‍🚀', '🛸', '🧀'] })];
+    const water = wTrough(K, -6, 12);
+    moonCraters(K, q, [[-7, -1], [7, 1], [-16, 4], [16, -1], [-22, -12], [22, -16], [-30, -2], [30, 2], [-12, -30], [24, -32], [-38, -14], [36, -12]]);
+    moonRover(K, q, [[-18, -27], [16, -30], [24, -20], [20, 2], [-20, 0], [-27, -14]]);
+    // the crater: a telescope on the rim, the old probe on the floor, the central peak
+    { const [x, z] = SB.pts[0]; const tx = x + 2.2, tz = z + 1.8, y = K.gy(tx, tz); K.sb(tx, y + 0.5, tz, 0.14, 1.0, 0.14, '#455a64'); K.sb(tx + 0.12, y + 1.05, tz, 0.6, 0.24, 0.24, '#eceff1'); K.round(tx, tz, 0.35); }
+    moonProbe(K, CR.cx + 4, CR.cz + 7, 0.7);
+    wSpot(K, CR.cx + 2.4, CR.cz + 8.6, 'hidden:bigcrater', (g) => { box(g, 0.8, 0.5, 0.7, '#9e9ea6', 0, 0.25, 0); box(g, 0.5, 0.3, 0.5, '#b0b0b8', 0.1, 0.6, 0); }, 0.42);
+    for (const [x, z, s] of [[CR.cx - 8, CR.cz + 4, 1.2], [CR.cx + 10, CR.cz - 2, 1], [CR.cx - 4, CR.cz - 10, 0.9], [CR.cx + 6, CR.cz + 13, 0.8]]) moonBoulder(K, x, z, s);
+    // the skylight pit and the lava tube
+    for (const [x, z, s] of [[PIT.x + 3, PIT.z + 2, 0.8], [PIT.x - 2, PIT.z - 3, 0.7]]) moonBoulder(K, x, z, s);
+    moonTube2(K, 'lavatube', { x: -57, z: -49, floor: -4 }, 'lavatube');
+    for (const [x, z] of [[-24, -40], [-36, -64], [34, -40], [-44, 2], [40, -76], [-20, -84]]) moonBoulder(K, x, z, 1 + K.r() * 0.6);
+    moonDents(K, 160);
+    for (const [x, z] of [[-14, -6], [12, -18], [-26, -26], [28, -24], [-4, 6]]) if (!K.L.kind(x, z) && !K.L.crag(x, z) && !K.near(x, z, 1.2)) wSpot(K, x, z, 'sniff', (g) => { box(g, 0.8, 0.5, 0.7, '#9e9ea6', 0, 0.25, 0); box(g, 0.5, 0.3, 0.5, '#b0b0b8', 0.1, 0.6, 0); }, 0.42);
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#04040c', hemi: 0.55, sun: 1.0, noWeather: true, fogColor: '#04040c' } } };
+  }
+  MOON_A.theme = MOON_THEME;
+  MOON_A.dress = (K) => moonDressA(K, MOON_A);
+  MOON_A.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'pebbles');
+  MOON_A.loopPath = 0;
+  MOON_A.range = { idle: 0, perUnit: 0 };
+  MOON_A.spawn = [0, 16];
+  MOON_A.secrets = [
+    { id: 'bigcrater', name: 'The deep crater', rects: [WR(MOON_A.CR.cx - 4, MOON_A.CR.cz + 2, MOON_A.CR.cx + 9, MOON_A.CR.cz + 14)], hint: 'North of the base, a road winds down into the great crater. An old probe landed on its floor, long before the domes were built. It still blinks.' },
+    { id: 'lavatube', name: 'The lava tube', rects: [WR(-61, -53, -53, -45)], under: true, hint: 'West of the base, a trench leads down to a hole in the ground. From the bottom, a tunnel left by lava runs on. It’s still warm inside.' },
+  ];
+  MOON_A.meet = [['the domes', 0, -6], ['the crater rim', MOON_A.SB.pts[0][0], MOON_A.SB.pts[0][1] + 3], ['the skylight pit', -30, -24], ['the rocket', 4, 12]];
+  MOON_A.lookout = WR(MOON_A.SB.pts[0][0] - 3, MOON_A.SB.pts[0][1] - 1, MOON_A.SB.pts[0][0] + 3, MOON_A.SB.pts[0][1] + 4);
+  MOON_A.trickSpots = [];
+  // ---------- plan B: Rille & Mons ----------
+  function moonDressB(K, P) {
+    const q = { craters: [], rover: null }, { MONS, CAL, zc, BX } = P;
+    moonBase(K, P, [0, -5]);
+    moonRocket(K, 8, 13);
+    const vendors = [wStall(K, 'station', 7, 7, -Math.PI / 2, { counter: '#eceff1', wall: '#90a4ae', awning: '#3949ab', top: '#ffffff', shirt: '#eceff1', hair: '#5d4037', goods: ['🧑‍🚀', '🛸', '🧀'] })];
+    const water = wTrough(K, -6, 12);
+    moonCraters(K, q, [[-8, 2], [6, -12], [-18, 8], [18, -2], [-28, -10], [26, -16], [-36, 0], [34, -4], [-40, -60], [26, -60], [40, -70], [-42, -20]]);
+    moonRover(K, q, [[-32, -6], [-30, -19], [-6, -21], [22, -19], [30, -6], [24, 6], [-24, 6]]);
+    // signposts at the top of each ramp
+    for (const [x, z] of [[-23, -16], [BX - 6, zc(BX) - 15]]) { const y = K.gy(x, z); K.sb(x, y + 0.6, z, 0.12, 1.2, 0.12, '#90a4ae'); K.sb(x, y + 1.15, z, 0.9, 0.36, 0.06, '#ffca28'); K.round(x, z, 0.2); }
+    // the rille floor: boulders that rolled down long ago
+    for (const x of [-18, -6, 6, 22, 32]) moonBoulder(K, x, zc(x) + (K.r() - 0.5) * 3, 0.8 + K.r() * 0.5);
+    moonTube2(K, 'lavatube', { x: 43.5, z: zc(38) - 17, floor: -3.8 }, 'lavatube');
+    // the summit crater of Mons: the probe, and a flag
+    moonProbe(K, MONS.cx + 1, MONS.cz - 1, 0.4);
+    wSpot(K, MONS.cx - 1.6, MONS.cz + 1.2, 'hidden:bigcrater', (g) => { box(g, 0.8, 0.5, 0.7, '#9e9ea6', 0, 0.25, 0); box(g, 0.5, 0.3, 0.5, '#b0b0b8', 0.1, 0.6, 0); }, 0.42);
+    moonFlag(K, MONS.cx - 2.4, MONS.cz - 2, '#ff7043');
+    for (const [x, z] of [[-40, -46], [30, -80], [-44, -96], [20, -100], [44, -24], [-50, -16]]) moonBoulder(K, x, z, 1 + K.r() * 0.6);
+    moonDents(K, 170);
+    for (const [x, z] of [[-14, -10], [14, -16], [-26, 4], [28, 0], [-4, 8]]) if (!K.L.kind(x, z) && !K.L.crag(x, z) && !K.near(x, z, 1.2)) wSpot(K, x, z, 'sniff', (g) => { box(g, 0.8, 0.5, 0.7, '#9e9ea6', 0, 0.25, 0); box(g, 0.5, 0.3, 0.5, '#b0b0b8', 0.1, 0.6, 0); }, 0.42);
+    void CAL;
+    return { q, vendors, water, ponds: [], extra: { env: { sky: '#04040c', hemi: 0.55, sun: 1.0, noWeather: true, fogColor: '#04040c' } } };
+  }
+  MOON_B.theme = MOON_THEME;
+  MOON_B.dress = (K) => moonDressB(K, MOON_B);
+  MOON_B.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'pebbles');
+  MOON_B.loopPath = 0;
+  MOON_B.range = { idle: 0, perUnit: 0 };
+  MOON_B.spawn = [0, 16];
+  MOON_B.secrets = [
+    { id: 'bigcrater', name: 'The summit crater', rects: [WR(MOON_B.MONS.cx - 4.5, MOON_B.MONS.cz - 4.5, MOON_B.MONS.cx + 4.5, MOON_B.MONS.cz + 4.5)], high: true, hint: 'Beyond the canyon rises a steep old volcano. The road zig-zags all the way up, and at the very top there is a little crater. Something landed there once. It still blinks.' },
+    { id: 'lavatube', name: 'The lava tube', rects: [WR(40, MOON_B.zc(38) - 21, 47.5, MOON_B.zc(38) - 13)], under: true, hint: 'Down on the canyon floor, follow it east. A tunnel left by lava opens in the north wall. It’s still warm inside.' },
+  ];
+  MOON_B.meet = [['the domes', 0, 0], ['the canyon ramp', -24, -14], ['the foot of the volcano', -30, -70], ['the rocket', 4, 12]];
+  MOON_B.lookout = WR(MOON_B.MONS.cx - 4, MOON_B.MONS.cz - 4, MOON_B.MONS.cx + 4, MOON_B.MONS.cz + 4);
+  MOON_B.trickSpots = [];
+
+  // ---------- Tournament Grounds, plan A: "The Stadium" ----------
+  // A real arena: a horseshoe of tiered stands round a sand-and-grass bowl where the three rings stand, open to the
+  // plaza at the gate. Aisles climb the ends of the stands up to the promenade along the top; the judges' box sits
+  // up high at the far end. Under the north stand, a players' tunnel leads to a room where the lost balls end up.
+  const GROUNDS_A = (() => {
+    const N = pkNoise(163);
+    const C = { x: 0, z: -50, rx: 28, rz: 19 };
+    const eAt = (x, z) => Math.hypot((x - C.x) / C.rx, (z - C.z) / C.rz);
+    const thAt = (x, z) => Math.atan2((z - C.z) / C.rz, (x - C.x) / C.rx);
+    const open = (x, z) => Math.abs(thAt(x, z) - Math.PI / 2) < 0.6;
+    const pt = (th, e) => [+(C.x + Math.cos(th) * C.rx * e).toFixed(2), +(C.z + Math.sin(th) * C.rz * e).toFixed(2)];
+    const T0 = 1, T1 = 1.4, PR = 1.52, PA = 1.58, TOP = 4.2;
+    const JB = pt(-Math.PI / 2, 1.44);
+    const ground = (x, z) => {
+      const e = eAt(x, z);
+      if (e < T0 || open(x, z) || e >= PA) return 0.1 + 0.12 * N.fbm(x / 9, z / 9, 2) * (e >= PA ? 1 : 0);
+      if (e < T1) return 0.6 * Math.min(7, Math.floor(((e - T0) / (T1 - T0)) * 7) + 1);
+      if (e < PR) return TOP;
+      return TOP + 0.8;
+    };
+    const aisle = (sgn) => {
+      const pts = [], hs = [], n = 14, a0 = Math.PI / 2 - 0.68, a1 = 0.08;
+      for (let k = 0; k <= n; k++) { const t = k / n, th = a0 + (a1 - a0) * t, e = t < 0.8 ? 1.2 : 1.2 + (t - 0.8) / 0.2 * 0.26, [x, z] = pt(th, e); pts.push([sgn * x, z]); hs.push(Math.min(TOP, 0.1 + (TOP - 0.1) * Math.min(1, t / 0.95))); }
+      return { pts, hs };
+    };
+    const AE = aisle(1), AW = aisle(-1);
+    const prom = [], promH = [];
+    for (let k = 0; k <= 40; k++) { const th = 0.08 - (k / 40) * (Math.PI + 0.16); prom.push(pt(th, 1.46)); promH.push(TOP); }
+    const jsPts = [pt(-Math.PI / 2 + 0.36, 1.46), pt(-Math.PI / 2 + 0.2, 1.46), pt(-Math.PI / 2 + 0.06, 1.45)], jsH = [TOP, TOP + 0.6, 5.4];
+    const STAND = pt(-Math.PI / 2 + 0.45, 1.24);
+    const plan = {
+      id: 'a', loc: 'grounds', seed: 167, mapVer: 1, gateW: 3,
+      X0: -54, X1: 54, Z0: -88, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-42, 6], [-50, -26], [-50, -66], [-30, -86], [30, -86], [50, -66], [50, -26], [42, 6], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => { const e = eAt(x, z); if (open(x, z)) return false; if (Math.hypot(x - JB[0], z - JB[1]) < 1.6) return false; if (Math.hypot(x - JB[0], z - JB[1]) < 2.4) return true; return (e >= T0 && e < T1) || (e >= PR && e < PA); },
+      paths: [
+        { id: 'avenue', pts: [[0, 18], [0, 4], [0, -14], [0, -28]], w: 2.6, kind: 'pave', flatten: false },
+        { id: 'plaza', pts: [[-26, 4], [-14, 8], [0, 4], [14, 8], [26, 4]], w: 2.0, kind: 'pave', flatten: false },
+        { id: 'aisleE', pts: AE.pts, hs: AE.hs, w: 2.0, kind: 'pave' },
+        { id: 'aisleW', pts: AW.pts, hs: AW.hs, w: 2.0, kind: 'pave' },
+        { id: 'prom', pts: prom, hs: promH, w: 2.0, kind: 'pave' },
+        { id: 'judgesteps', pts: jsPts, hs: jsH, w: 1.8, kind: 'pave' },
+        { id: 'around', pts: [[-36, 0], [-46, -30], [-46, -62], [-28, -82], [0, -84], [28, -82], [46, -62], [46, -30], [36, 0]], w: 1.8, kind: 'gravel', flatten: false },
+      ],
+      lakes: [{ id: 'pond', lobes: [{ x: -30, z: 8, rx: 5.5, rz: 3.6, a: 0.2 }], level: -0.25 }],
+      flats: [{ rect: WR(-24, -12, 24, 18), h: 0.1, soft: 3 }, { c: [JB[0], JB[1], 1.6], h: 5.4, soft: 0 }],
+      tunnels: [{ id: 'stands', pts: [pt(-Math.PI / 2 + 0.45, 0.97), pt(-Math.PI / 2 + 0.45, 1.1), pt(-Math.PI / 2 + 0.45, 1.18)], w: 2.4, floors: [0.1, 0.1, 0.1], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: STAND[0], z: STAND[1], r: 2.3, floor: 0.1, wob: 0.15 }] }],
+      startCell: [0, 17],
+    };
+    plan.courses = { starter: { x: -16, z: -46 }, club: { x: 0, z: -56 }, champion: { x: 16, z: -46 } };
+    plan.marks = [[0, -50, 'arena'], [JB[0], JB[1], 'judges'], [STAND[0], STAND[1], 'stands room'], [prom[20][0], prom[20][1], 'promenade'], [AE.pts[7][0], AE.pts[7][1], 'aisle'], [-46, -40, 'around']];
+    Object.assign(plan, { C, JB, STAND, eAt, open, pt, prom });
+    return plan;
+  })();
+  // ---------- Tournament Grounds, plan B: "Country Show" ----------
+  // A country show by a river. The starter ring is on the show field by the gate, below a grass-bank grandstand (with a
+  // hollow under it). Over the stone bridge, the land climbs in terraces walled with dry stone: the club ring on the
+  // first, the champion ring on the second, and on the hilltop the judges' marquee looks out over the whole show.
+  const GROUNDS_B = (() => {
+    const N = pkNoise(173);
+    const z1 = (x) => -36 - 2.5 * Math.sin(x / 11), z2 = (x) => -58 - 2.5 * Math.sin(x / 9 + 1), z3 = (x) => -82 - 2 * Math.sin(x / 8 + 2);
+    const BANK = WR(-6, -22, 22, -13.5);
+    const ground = (x, z) => {
+      const nn = 0.12 * N.fbm(x / 8, z / 8, 2);
+      if (inRect(BANK, x, z)) return 0.8 * Math.min(4, Math.floor((-13.5 - z) / 2.1) + 1);
+      if (z > -24) return 0.15 + nn;
+      if (z > -31) return -0.9;
+      if (z > z1(x)) return 0.35 + nn;
+      if (z > z2(x)) return 1.6 + nn;
+      if (z > z3(x)) return 3.1 + nn;
+      return 4.8 + nn;
+    };
+    const slope = (x, z) => Math.max(Math.abs(ground(x + 0.5, z) - ground(x - 0.5, z)), Math.abs(ground(x, z + 0.5) - ground(x, z - 0.5)));
+    const BX = -24, SX = 34;
+    const plan = {
+      id: 'b', loc: 'grounds', seed: 179, mapVer: 1, gateW: 3,
+      X0: -60, X1: 60, Z0: -112, Z1: 23,
+      outline: [[-4, 19], [-30, 19], [-52, 6], [-58, -30], [-54, -80], [-36, -106], [10, -110], [44, -96], [58, -60], [58, -20], [44, 8], [30, 19], [4, 19], [4, 21.7], [-4, 21.7]],
+      ground,
+      steep: (x, z) => inRect(BANK, x, z) || (z < -31 && slope(x, z) > 0.6),
+      paths: [
+        { id: 'loop', pts: [[0, 18], [-6, 8], [-26, 8], [-30, -6], [-24, -11], [-8, -11], [24, -11], [30, -2], [26, 8], [6, 8], [0, 18]], closed: true, w: 2.0, kind: 'gravel', flatten: false },
+        { id: 'tobridge', pts: [[-24, -11], [BX, -20], [BX, -23]], w: 2.0, kind: 'gravel', flatten: false },
+        { id: 'lane1', pts: [[BX, -32], [BX, -37], [BX, -44], [-14, -46]], hs: [0.35, 0.6, 1.6, 1.6], w: 2.0, kind: 'gravel' },
+        { id: 'top1', pts: [[-14, -46], [0, -50], [22, -50], [32, -52]], hs: [1.6, 1.6, 1.6, 1.6], w: 2.0, kind: 'gravel' },
+        { id: 'lane2', pts: [[32, -52], [34, -58], [34, -66], [26, -70]], hs: [1.6, 2.0, 3.1, 3.1], w: 2.0, kind: 'gravel' },
+        { id: 'top2', pts: [[26, -70], [6, -74], [-24, -74], [-36, -76]], hs: [3.1, 3.1, 3.1, 3.1], w: 2.0, kind: 'gravel' },
+        { id: 'lane3', pts: [[-36, -76], [-40, -82], [-40, -90], [-30, -94]], hs: [3.1, 3.6, 4.8, 4.8], w: 2.0, kind: 'gravel' },
+        { id: 'top3', pts: [[-30, -94], [-10, -96], [6, -94]], hs: [4.8, 4.8, 4.8], w: 2.0, kind: 'gravel' },
+        { id: 'tostones', pts: [[30, -2], [SX, -14], [SX, -23]], w: 1.6, kind: 'gravel', flatten: false },
+        { id: 'stonesN', pts: [[SX, -32], [SX, -38], [30, -48]], hs: [0.35, 0.4, 1.6], w: 1.6, kind: 'gravel' },
+      ],
+      lakes: [{ id: 'river', rect: WR(-62, -31, 62, -24), level: -0.45 }, { id: 'pond', lobes: [{ x: 40, z: 6, rx: 5, rz: 3.4, a: 0.3 }], level: -0.25 }],
+      decks: [{ kind: 'bridge', rect: WR(BX - 1.4, -31.5, BX + 1.4, -23.5), axis: 'z', h: 0.6 }, { kind: 'stones', rect: WR(SX - 0.6, -31.5, SX + 0.6, -23.5) }],
+      flats: [{ rect: WR(-5, 11, 5, 19), h: 0.15, soft: 3 }, { c: [-16, 0, 7.2], h: 0.15, soft: 0 }, { c: [10, -47, 7], h: 1.6, soft: 0 }, { c: [-10, -69, 7], h: 3.1, soft: 0 }, { c: [-8, -98, 6], h: 4.8, soft: 0 }],
+      tunnels: [{ id: 'stands', pts: [[8, -12.8], [8, -16], [8, -17.5]], w: 2.4, floors: [0.15, 0.15, 0.15], depth: 0, open0: true, open1: false, cover: 1.4, ceil: 1.9, rooms: [{ x: 8, z: -18.6, r: 2.4, floor: 0.15, wob: 0.15 }] }],
+      startCell: [0, 17],
+    };
+    plan.courses = { starter: { x: -16, z: 0 }, club: { x: 10, z: -47 }, champion: { x: -10, z: -69 } };
+    plan.marks = [[-16, 0, 'starter'], [10, -47, 'club'], [-10, -69, 'champion'], [-8, -98, 'judges'], [8, -18.6, 'stands room'], [SX, -27, 'stones']];
+    Object.assign(plan, { BANK, BX, SX, z1, z2, z3 });
+    return plan;
+  })();
+
+  // ---------- Tournament Grounds: the look and the things in it ----------
+  const GROUNDS_THEME = {
+    grass: ['#7cc35f', '#77bd5a', '#82c965'], outside: '#6fb053', outsideB: '#6aa94f',
+    side: '#8d6e4c', rock: '#8a8278', stair: '#cfd8dc', stairSide: '#b0bec5', face: ['#b0bec5', '#a7b5bc'], earth: '#7a5e40', lift: 0.012,
+    kinds: { pave: ['#d9c79a', '#d3c093', '#ddcca0'], gravel: ['#d9c79a', '#d3c093', '#ddcca0'], gravelEdge: ['#8cc96c', '#86c366', '#91ce71'], dirtEdge: ['#8cc96c', '#86c366', '#91ce71'], arena: ['#e6cf9a', '#e0c993', '#ead4a0'] },
+    edge: 'hedge', edgeLeaf: '#4f9a45',
+    water: { deep: '#3d8eb9', mid: '#4a9cc4', shallow: '#62b0d0', creek: '#6cb8d4', bed: '#6d5a3e', bed2: '#5e4c33' },
+    homeSign: '🏠 Home',
+    tuftLooks: { lawn: { n: 2, p: 0.35, h: [0.1, 0.08], cols: ['#6fb553', '#78bd5a', '#68ad4e'], fl: 0.05, flc: ['#ffffff', '#fff59d'] } },
+    beyond: (K, FAR, outside) => wWoods(K, FAR, outside, { n: 700 }),
+  };
+  // the three agility rings: fence, mown grass, sign, obstacles and a start mat, wherever the plan put them
+  function groundsRings(K, q, P) {
+    for (const [id, C] of Object.entries(D.COURSES)) {
+      const want = (P.courses || {})[id] || { x: C.x, z: C.z }, dx = want.x - C.x, dz = want.z - C.z;
+      const cx = C.x + dx, cz = C.z + dz, y = K.gy(cx, cz), R = C.r + 2.1, a0 = Math.PI / 2 - 0.5;
+      for (let k = 0; k < 40; k++) {
+        const a = (k / 40) * Math.PI * 2, da = Math.atan2(Math.sin(a - a0), Math.cos(a - a0));
+        if (Math.abs(da) < 0.22) continue;
+        const x = cx + Math.cos(a) * R, z = cz + Math.sin(a) * R;
+        K.sb(x, K.gy(x, z) + 0.25, z, 0.1, 0.5, 0.1, '#ffffff');
+      }
+      K.box(R * 2 - 0.4, 0.02, R * 2 - 0.4, mat('#8fd170'), cx, y + 0.012, cz);
+      const sx = cx + Math.cos(a0) * (R + 0.9), sz = cz + Math.sin(a0) * (R + 0.9);
+      const sign = textSprite(`${['🥉', '🥈', '🥇'][C.cls]} ${C.name}`, 0.55); sign.position.set(sx, K.gy(sx, sz) + 1.9, sz); K.root.add(sign);
+      K.sb(sx, K.gy(sx, sz) + 0.75, sz, 0.1, 1.5, 0.1, '#eceff1'); K.round(sx, sz, 0.15);
+      const obs = [];
+      for (const [kind, x0, z0, rot] of C.list) {
+        const x = x0 + dx, z = z0 + dz, type = kind === 'tire' ? 'tirejump' : kind === 'table' ? 'pausetable' : kind, g = buildItem(type);
+        g.position.set(x, K.gy(x, z), z); g.rotation.y = rot; g.userData.noBake = true; K.root.add(g); obs.push(g);
+        K.colliders.push({ x, z, r: kind === 'weave' || kind === 'tunnel' ? 0.45 : 0.38, obstacle: true });
+      }
+      const st = [C.start[0] + dx, C.start[1] + dz];
+      K.box(0.9, 0.03, 0.9, mat('#e53935'), st[0], K.gy(st[0], st[1]) + 0.02, st[1]);
+      K.taken.push([cx, cz, R + 0.5]);
+      q.rings.push({ id, obs });
+    }
+  }
+  function groundsFlag(K, x, z, col) { const y = K.gy(x, z); K.sb(x, y + 1.5, z, 0.1, 3, 0.1, '#eceff1'); const f = new THREE.Mesh(geo(0.7, 0.45, 0.04), mat(col)); f.position.set(x + 0.38, y + 2.7, z); K.root.add(f); K.anims.push((t) => { f.rotation.y = Math.sin(t * 2 + x) * 0.3; }); K.round(x, z, 0.2); }
+  function groundsJudges(K, x, z, rot, y0) {
+    const y = y0 !== undefined ? y0 : K.gy(x, z), g = pivot(K.root, x, y, z); g.rotation.y = rot; g.userData.noBake = true;
+    box(g, 1.8, 0.75, 0.6, '#795548', 0, 0.4, -0.5); box(g, 0.5, 0.5, 0.06, '#ffffff', 0, 1.0, -0.18);
+    for (const sx of [-0.5, 0.5]) { const j = buildPlayer({ shirt: '#37474f', hair: sx < 0 ? '#9e9e9e' : '#5d4037' }); j.root.position.set(sx, 0, -1.0); g.add(j.root); }
+    return g;
+  }
+  function groundsSniffs(K, list) { const L = K.L; let i = 0; for (const [x, z] of list) { if (!K.T.inside(x, z) || L.kind(x, z) || L.crag(x, z) || L.deck(x, z) || L.water(x, z) !== null || K.near(x, z, 1.2)) continue; wSpot(K, x, z, 'sniff', i++ % 2 ? 'bush' : 'signpost', 0.42); } }
+  function groundsTrees(K, list) { const L = K.L; for (const [x, z, s] of list) { if (!K.T.inside(x, z) || L.kind(x, z) || L.crag(x, z) || L.water(x, z) !== null || K.near(x, z, 1.6)) continue; const y = K.gy(x, z); oakTree(K.root, x, y, z, K.r, s || 1.1); K.round(x, z, 0.45); K.taken.push([x, z, 1.8]); } }
+  const lostBallLook = (g) => { box(g, 0.24, 0.24, 0.24, '#c6e04a', 0, 0.12, 0); box(g, 0.5, 0.08, 0.5, '#8d6e4c', 0.2, 0.04, 0.2); box(g, 0.22, 0.22, 0.22, '#ef5350', -0.25, 0.11, 0.15); box(g, 0.2, 0.2, 0.2, '#42a5f5', 0.1, 0.1, -0.28); };
+  // ---------- plan A: The Stadium ----------
+  const SEATS = ['#e53935', '#1e88e5', '#fdd835', '#43a047', '#ffffff', '#e53935', '#1e88e5'];
+  function groundsDressA(K, P) {
+    const q = { rings: [] }, { C, JB, STAND, pt } = P;
+    groundsRings(K, q, P);
+    // seats on every tier (the tiers themselves are rock that the theme paints as concrete; the seats sit on top)
+    K.L.cells((i, j, x, z) => {
+      if (!K.L.crag(x, z)) return;
+      const e = P.eAt(x, z);
+      if (e < 1 || e >= 1.4 || (i + j) % 2) return;
+      const tier = Math.min(6, Math.floor(((e - 1) / 0.4) * 7)), y = K.gy(x, z);
+      K.sb(x, y + 0.14, z, 0.7, 0.28, 0.5, SEATS[tier]);
+    });
+    // floodlights at the four corners, flags on the parapet
+    for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { const [x, z] = pt(Math.atan2(sz * 0.8, sx), 1.66); const y = K.gy(x, z); K.sb(x, y + 4, z, 0.4, 8, 0.4, '#90a4ae'); K.sb(x, y + 8.2, z, 2.2, 1.0, 0.3, '#eceff1'); K.box(1.8, 0.7, 0.32, M.lamp, x, y + 8.2, z + (sz > 0 ? -0.05 : 0.05)); K.round(x, z, 0.4); }
+    for (let k = 0; k < 14; k++) { const th = 0.15 - (k / 13) * (Math.PI + 0.3), [x, z] = pt(th, 1.55); K.sb(x, K.gy(x, z) + 1.4, z, 0.1, 2.0, 0.1, '#eceff1'); K.sb(x + 0.3, K.gy(x, z) + 2.15, z, 0.55, 0.36, 0.04, ['#e53935', '#1e88e5', '#fdd835', '#43a047'][k % 4]); }
+    // the judges' box: glass on three sides, the judges at their desk
+    { const y = K.gy(JB[0], JB[1]); K.sb(JB[0], y + 2.6, JB[1] - 0.4, 3.4, 0.2, 2.6, '#eceff1'); for (const sx of [-1.6, 1.6]) K.sb(JB[0] + sx, y + 1.3, JB[1] - 1.5, 0.12, 2.6, 0.12, '#eceff1'); K.box(3.2, 1.2, 0.06, M.window, JB[0], y + 1.5, JB[1] - 1.6); groundsJudges(K, JB[0], JB[1] - 0.2, Math.PI, y); }
+    wSpot(K, JB[0] + 1.1, JB[1] + 0.6, 'hidden:judges', 'signpost', 0.3);
+    // the scoreboard over the north stand
+    { const [x, z] = pt(-Math.PI / 2 - 0.5, 1.56), y = K.gy(x, z); K.sb(x, y + 3, z, 0.3, 6, 0.3, '#607d8b'); K.sb(x, y + 6.4, z, 5, 2.2, 0.3, '#263238'); const s = textSprite('🏆 Tournament', 0.6); s.position.set(x, y + 6.5, z + 0.3); K.root.add(s); K.round(x, z, 0.3); }
+    // the players' tunnel and the room where lost balls end up
+    if (K.L.tunnels.find((t) => t.id === 'stands')) { K.tunnelDressing('stands', { every: 3 }); K.below(() => { wSpot(K, STAND[0] + 0.6, STAND[1] - 0.4, 'hidden:stands', lostBallLook, 0.3, 0.1); for (const [a, b] of [[-1, 0.8], [1.2, 0.9]]) K.sb(STAND[0] + a, 0.45, STAND[1] + b, 0.7, 0.7, 0.6, '#a1887f'); }); }
+    // the plaza: registration booth, water, food stands, flowers
+    const vendors = [wStall(K, 'agility', 10, 11, -Math.PI / 2, { counter: '#eceff1', wall: '#e53935', awning: '#1e88e5', top: '#ffffff', shirt: '#1e88e5', hair: '#3e2723', goods: ['🏁', '🚧', '🏆'] })];
+    const water = wTrough(K, -6, 12);
+    for (const [x, z, em] of [[-17, 12, '🌭'], [18, 0, '🍦']]) { const y = K.gy(x, z); K.sb(x, y + 0.6, z, 2.2, 1.2, 1.2, '#eceff1'); K.sb(x, y + 1.6, z, 2.6, 0.2, 1.6, em === '🌭' ? '#ef5350' : '#f48fb1'); const s = emojiSprite(em, 0.6); s.position.set(x, y + 2.3, z); K.root.add(s); K.solid(x - 1.1, z - 0.6, x + 1.1, z + 0.6); K.taken.push([x, z, 1.8]); }
+    for (const [x, z] of [[-3.6, 2], [3.6, 2], [-3.6, -10], [3.6, -10], [-3.6, -22], [3.6, -22]]) groundsFlag(K, x, z, x < 0 ? '#e53935' : '#1e88e5');
+    groundsTrees(K, [[-22, 16], [24, 16], [-38, -8], [38, -8], [-48, -46], [48, -46], [-40, -78], [40, -78], [-30, -4], [30, -4]]);
+    groundsSniffs(K, [[-8, 15], [8, 6], [-20, -4], [22, 8], [-46, -20], [46, -20], [-24, -80], [24, -80], [-44, -62]]);
+    return { q, vendors, water, ponds: null };
+  }
+  GROUNDS_A.theme = Object.assign({}, GROUNDS_THEME, {
+    crag: (x, z, hh, j) => (GROUNDS_A.eAt(x, z) >= 1.5 ? '#cfd8dc' : j < 0.5 ? '#b0bec5' : '#a7b5bc'),
+    cragSide: (x, z) => (hash2(x, z) < 0.5 ? '#90a4ae' : '#8a9ea8'),
+  });
+  GROUNDS_A.dress = (K) => groundsDressA(K, GROUNDS_A);
+  GROUNDS_A.kindAt = (x, z) => (GROUNDS_A.eAt(x, z) < 1 ? 'arena' : undefined);
+  GROUNDS_A.tufts = (x, z, hh, zone, n, cr) => (cr || GROUNDS_A.eAt(x, z) < 1.6 ? 'none' : 'lawn');
+  GROUNDS_A.loopPath = 0;
+  GROUNDS_A.range = { idle: 0, perUnit: 0 };
+  GROUNDS_A.spawn = [0, 16];
+  GROUNDS_A.secrets = [
+    { id: 'judges', name: 'The judges’ box', rects: [WR(GROUNDS_A.JB[0] - 1.8, GROUNDS_A.JB[1] - 1.8, GROUNDS_A.JB[0] + 1.8, GROUNDS_A.JB[1] + 1.8)], high: true, hint: 'The judges watch from a glass box at the very top of the far stand. Climb the aisles to the promenade and walk round.' },
+    { id: 'stands', name: 'Under the stands', rects: [WR(GROUNDS_A.STAND[0] - 2.8, GROUNDS_A.STAND[1] - 2.8, GROUNDS_A.STAND[0] + 2.8, GROUNDS_A.STAND[1] + 2.8)], under: true, hint: 'Balls roll under the stands all the time. The players’ tunnel opens from the arena floor, under the far stand.' },
+  ];
+  GROUNDS_A.meet = [['the plaza', 0, 6], ['the arena', 0, -40], ['the promenade', GROUNDS_A.prom[6][0], GROUNDS_A.prom[6][1]], ['the duck pond', -26, 3]];
+  GROUNDS_A.lookout = WR(GROUNDS_A.JB[0] - 1.6, GROUNDS_A.JB[1] - 1.6, GROUNDS_A.JB[0] + 1.6, GROUNDS_A.JB[1] + 1.6);
+  GROUNDS_A.trickSpots = [];
+  // ---------- plan B: Country Show ----------
+  function groundsMarquee(K, x, z, w, d, col) { const y = K.gy(x, z); for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) K.sb(x + a * w / 2, y + 1.1, z + b * d / 2, 0.12, 2.2, 0.12, '#eceff1'); const n = Math.round(w / 0.7); for (let k = 0; k < n; k++) K.sb(x - w / 2 + (k + 0.5) * (w / n), y + 2.35, z, w / n, 0.16, d + 0.2, k % 2 ? '#ffffff' : col); K.sb(x, y + 2.7, z, w * 0.6, 0.3, d * 0.6, k2(col)); K.solid(x - w / 2 - 0.1, z - d / 2 - 0.1, x - w / 2 + 0.1, z + d / 2 + 0.1); K.solid(x + w / 2 - 0.1, z - d / 2 - 0.1, x + w / 2 + 0.1, z + d / 2 + 0.1); K.taken.push([x, z, Math.max(w, d) / 2 + 0.5]); }
+  function k2(c) { return c; }
+  function groundsHay(K, x, z) { const y = K.gy(x, z); K.sb(x, y + 0.35, z, 1.2, 0.7, 0.8, '#e6c35c'); K.sb(x, y + 0.71, z, 1.0, 0.04, 0.6, '#d4b04a'); K.round(x, z, 0.6); }
+  function groundsDressB(K, P) {
+    const q = { rings: [] }, { BANK } = P;
+    groundsRings(K, q, P);
+    // the grass-bank grandstand: benches on each step
+    for (let k = 0; k < 4; k++) { const z = -14.55 - k * 2.1; for (let x = BANK.x0 + 1; x < BANK.x1 - 0.5; x += 3) { if (Math.abs(x - 8) < 2) continue; const y = 0.8 * (k + 1); K.sb(x + 0.75, y + 0.3, z, 2.4, 0.12, 0.5, '#a1785a'); K.sb(x + 0.75, y + 0.12, z, 0.16, 0.24, 0.4, '#6d4c3a'); } }
+    if (K.L.tunnels.find((t) => t.id === 'stands')) { K.tunnelDressing('stands', { every: 3 }); K.below(() => { wSpot(K, 8.6, -19, 'hidden:stands', lostBallLook, 0.3, 0.15); K.sb(6.6, 0.5, -19.6, 0.8, 0.7, 0.6, '#a1887f'); }); }
+    // the show field: marquees, bunting, hay bales
+    groundsMarquee(K, -36, -2, 6, 4, '#e53935');
+    groundsMarquee(K, 32, 13, 5, 3.6, '#43a047');
+    for (const [x, z] of [[-6, -6], [-8, 6], [-26, -12], [-4, -9.5], [24, -5]]) groundsHay(K, x, z);
+    const vendors = [wStall(K, 'agility', 10, 11, -Math.PI / 2, { counter: '#eceff1', wall: '#e53935', awning: '#1e88e5', top: '#ffffff', shirt: '#1e88e5', hair: '#3e2723', goods: ['🏁', '🚧', '🏆'] })];
+    const water = wTrough(K, -6, 12);
+    for (const [x, z] of [[-3.6, 14], [3.6, 14], [-24, -16], [-22, -36], [30, -54], [-34, -78]]) groundsFlag(K, x, z, ['#e53935', '#1e88e5', '#fdd835', '#43a047'][Math.floor(K.r() * 4)]);
+    // the judges' marquee on the hilltop
+    groundsMarquee(K, -8, -102, 6, 4, '#1e88e5');
+    groundsJudges(K, -8, -101.4, 0);
+    wSpot(K, -5, -100, 'hidden:judges', 'signpost', 0.3);
+    // cows grazing on the hilltop, an old oak on each terrace
+    for (const [x, z, r, kd] of [[22, -92, 0.6, 'cow'], [27, -89, 2, 'cow'], [16, -96, -1, 'bunny']]) { const g = wCritter(K, kd, x, z, r); g.userData.noBake = true; K.round(x, z, 0.5); }
+    groundsTrees(K, [[-44, -50, 1.3], [40, -44, 1.2], [-44, -70, 1.2], [44, -76, 1.3], [30, -100, 1.2], [-48, 0], [48, -8], [-20, 16], [22, 16], [-40, -92, 1.3]]);
+    groundsSniffs(K, [[-10, 14], [14, 4], [-30, 4], [26, -14], [-40, -44], [40, -60], [-30, -66], [20, -96], [-46, -36]]);
+    return { q, vendors, water, ponds: null };
+  }
+  GROUNDS_B.theme = Object.assign({}, GROUNDS_THEME, {
+    crag: (x, z, hh, j) => (inRect(GROUNDS_B.BANK, x, z) ? (j < 0.5 ? '#7cc35f' : '#77bd5a') : j < 0.3 ? '#b8b0a2' : j < 0.65 ? '#aaa294' : '#c2baac'),
+    cragSide: (x, z) => (inRect(GROUNDS_B.BANK, x, z) ? '#8d6e4c' : hash2(x, z) < 0.5 ? '#9a9284' : '#8e8678'),
+  });
+  GROUNDS_B.dress = (K) => groundsDressB(K, GROUNDS_B);
+  GROUNDS_B.tufts = (x, z, hh, zone, n, cr) => (cr ? 'none' : 'lawn');
+  GROUNDS_B.loopPath = 0;
+  GROUNDS_B.range = { idle: 0, perUnit: 0 };
+  GROUNDS_B.spawn = [0, 16];
+  GROUNDS_B.secrets = [
+    { id: 'judges', name: 'The judges’ marquee', rects: [WR(-12, -105, -4, -99)], high: true, hint: 'The judges watch from a marquee on the hilltop, above the champion ring. Follow the lane up the terraces.' },
+    { id: 'stands', name: 'Under the stands', rects: [WR(5, -21.5, 11, -16)], under: true, hint: 'Balls roll under the grandstand all the time. There’s a gap in the middle of the front step.' },
+  ];
+  GROUNDS_B.meet = [['the show field', 0, 4], ['the stone bridge', -24, -20], ['the club ring', 22, -50], ['the hilltop', -20, -95]];
+  GROUNDS_B.lookout = WR(-14, -100, -2, -94);
+  GROUNDS_B.trickSpots = [];
+  const WILD_PLANS = {
+    forest: { a: typeof FOREST_A !== 'undefined' ? FOREST_A : null, b: typeof FOREST_B !== 'undefined' ? FOREST_B : null },
+    beach: { a: typeof BEACH_A !== 'undefined' ? BEACH_A : null, b: typeof BEACH_B !== 'undefined' ? BEACH_B : null },
+    alpine: { a: typeof ALPINE_A !== 'undefined' ? ALPINE_A : null, b: typeof ALPINE_B !== 'undefined' ? ALPINE_B : null },
+    caves: { a: typeof CAVES_A !== 'undefined' ? CAVES_A : null, b: typeof CAVES_B !== 'undefined' ? CAVES_B : null },
+    snowy: { a: typeof SNOWY_A !== 'undefined' ? SNOWY_A : null, b: typeof SNOWY_B !== 'undefined' ? SNOWY_B : null },
+    carnival: { a: typeof CARNIVAL_A !== 'undefined' ? CARNIVAL_A : null, b: typeof CARNIVAL_B !== 'undefined' ? CARNIVAL_B : null },
+    fairy: { a: typeof FAIRY_A !== 'undefined' ? FAIRY_A : null, b: typeof FAIRY_B !== 'undefined' ? FAIRY_B : null },
+    moon: { a: typeof MOON_A !== 'undefined' ? MOON_A : null, b: typeof MOON_B !== 'undefined' ? MOON_B : null },
+    grounds: { a: typeof GROUNDS_A !== 'undefined' ? GROUNDS_A : null, b: typeof GROUNDS_B !== 'undefined' ? GROUNDS_B : null },
+  };
+  const WILD_PICK = (() => {
+    const out = {}, q = (() => { try { return location.search; } catch (e) { return ''; } })();
+    const all = (/[?&]wild=(a|b|old)\b/.exec(q) || [])[1];
+    for (const l of Object.keys(WILD_PLANS)) { const v = (new RegExp('[?&]' + l + '=(a|b|old)\\b').exec(q) || [])[1] || all || 'a'; out[l] = v !== 'old' && WILD_PLANS[l][v] ? v : 'old'; }
+    return out;
+  })();
+  const wildPick = (l) => (WILD_PLANS[l] && WILD_PICK[l] !== 'old' ? WILD_PLANS[l][WILD_PICK[l]] : null);
+  const WILD_MEET = {};
+  for (const l of Object.keys(WILD_PLANS)) { const p = wildPick(l); if (p && p.meet) WILD_MEET[l] = p.meet; }
+  const WILD_COURSES = (wildPick('grounds') || {}).courses || null;
+  // ====== Wild places (end) ======
+
   function buildLocation(id, root) {
     curT = null;
     try { const out = buildLocationRaw(id, root); styleBlocks(root); return out; } finally { curT = null; }
   }
   function buildLocationRaw(id, root) {
     if (/^v[a-z]+$/.test(id) && !['park'].includes(id)) return buildVenue(id, root);
+    { const wp = wildPick(id); if (wp) return buildWildPlan(root, wp); }
     switch (id) {
       case 'oldtown': return TOWN_PLANS[TOWN_PLAN] ? buildTownPlan(root, TOWN_PLANS[TOWN_PLAN]) : buildOldTown(root);
       case 'forest': return buildForest(root);
@@ -9668,7 +13366,7 @@ vec3 ppSky(vec3 dir, int q) {
     mulberry32, geo, mat, box, pivot, blob, emojiTexture, emojiSprite, textSprite, setSpriteText, M,
     buildItem, setCustom, dropThumb, addIcons, buildToy, buildDog, buildBench, buildPrints, buildPatch, buildPile, buildTool, buildDuck, buildBottle, buildBed, buildPlant, coatOf, buildSnowman, buildCatchable, portraitURL, personPortraitURL, buildPlayer, huntItem, eventProp, buildAccessory, gardenFloorMaterial, buildHole,
     wallMaterial, floorMaterial, swatchURL, buildPark, daylight, createWeatherFX,
-    parkPlan: PARK_PLAN, parkMeet: PARK_PLANS[PARK_PLAN] ? PARK_PLANS[PARK_PLAN].meet : null, townPlan: TOWN_PLAN, townMeet: TOWN_PLANS[TOWN_PLAN] ? TOWN_PLANS[TOWN_PLAN].meet : null,
+    parkPlan: PARK_PLAN, parkMeet: PARK_PLANS[PARK_PLAN] ? PARK_PLANS[PARK_PLAN].meet : null, townPlan: TOWN_PLAN, townMeet: TOWN_PLANS[TOWN_PLAN] ? TOWN_PLANS[TOWN_PLAN].meet : null, wildPick: WILD_PICK, wildMeet: WILD_MEET, wildCourses: WILD_COURSES,
     buildLocation, buildCritter, dirtMaterial,
     icon, thumbURL, hasThumb, scentFX, setScentGold,
     NEWLOOK, SKY, buildSkyDome, waterize, voxelize, boxBatch,
